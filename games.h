@@ -1,0 +1,74 @@
+/* Games OpnHeat Launcher can point at OpnHeat (games.c): finding them, saying exactly what it would
+ * change, changing it with a backup, and undoing it. */
+#ifndef GAMES_H
+#define GAMES_H
+
+#include <windows.h>
+
+enum { GK_BYTES, GK_INI };                 /* how a game is pointed at OpnHeat */
+enum { ST_MISSING, ST_ORIGINAL, ST_PATCHED, ST_UNKNOWN };
+
+typedef struct {
+    const char *id;         /* opnheat.ini section and command-line name: swrc, ut3, ut2004... */
+    const char *title;
+    int kind;
+    const char *file;       /* relative to the game's folder */
+    const char *gogName;    /* matched against GOG's gameName, or NULL */
+    const char *steamApp;   /* Steam app id, or NULL */
+    const char *retailKey;  /* HKLM key with a Folder value, or NULL */
+    const char *hostText;   /* the "also host" checkbox's label, or NULL */
+} GameDef;
+
+typedef struct {
+    const GameDef *def;
+    char folder[MAX_PATH];
+    char source[16];        /* GOG, Steam, retail, opnheat.ini */
+    int slot;               /* its opnheat.ini folder key (1: folder, 2: folder2...), 0 if detected */
+    int state;
+    int hosting;            /* the host part is already done */
+    int variant;            /* ut99: 469 (rewrites its master list); unreal: 227 */
+} Game;
+
+extern const GameDef gameDefs[];
+#define GAME_COUNT 6
+#define MAX_COPIES 8        /* folders per game in opnheat.ini */
+#define MAX_ROWS   32
+
+/* Look for every copy of every game in the catalog. Each game gets at least one row (a missing
+ * one says so). Returns how many rows. */
+int GamesFind(Game *out, int max, const char *ini);
+
+/* Set row `row`'s folder ("" removes it) or, with row -1, add a copy of d; saved to opnheat.ini,
+ * which then lists every copy of d. Returns 1 if the folder doesn't hold the game's file. */
+int GamesSetFolder(const Game *games, int count, int row, const GameDef *d, const char *folder, const char *ini);
+
+/* What Apply would do to this game, in plain words, with every name and byte count. */
+void GameDescribe(const Game *g, int host, char *out, int size);
+
+/* Point the game at OpnHeat (and set it up to host, if asked and it can). Appends a line to
+ * report; returns 0 on success. */
+int GameApply(const Game *g, int host, const char *ini, char *report, int size);
+
+/* Write the changed file(s) under outdir\<id>\ instead of into the game, for players who'd rather
+ * move them over themselves. Adds where each goes to readme. Returns 0 on success. */
+int GameSaveCopy(const Game *g, int host, const char *outdir, char *readme, int rsize, char *report, int size);
+
+/* Put the game back as it was. Appends a line to report; returns 0 on success. */
+int GameUndo(const Game *g, const char *ini, char *report, int size);
+
+const char *GameStateText(const Game *g);
+
+/* Pure helpers, exposed for the self-test. Text helpers work on a NUL-terminated buffer that
+ * IniInsert/IniSet/IniRemove may reallocate. */
+long PatchCount(const unsigned char *buf, long len, const unsigned char *pat, long n);
+long PatchReplace(unsigned char *buf, long len, const unsigned char *from, const unsigned char *to, long n);
+int  VdfLibraries(const char *text, char (*out)[MAX_PATH], int max);
+int  VdfValue(const char *text, const char *key, char *out, int size);
+int  IniHas(const char *text, const char *section, const char *needle);
+int  IniGet(const char *text, const char *section, const char *key, char *out, int size);
+int  IniNextIndex(const char *text, const char *section, const char *key);
+int  IniInsert(char **text, const char *section, const char *afterKey, const char *line);
+int  IniSet(char **text, const char *section, const char *key, const char *value);
+int  IniRemove(char **text, const char *section, const char *needle);
+
+#endif

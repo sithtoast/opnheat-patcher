@@ -1,0 +1,88 @@
+# OpnHeat Launcher
+
+Points classic online PC games at [OpnHeat](https://opnheat.net), a community master server, now
+that GameSpy, Epic's old masters and OpenSpy are gone. It also opens the Join links in
+[HEAT's lobby](https://kibitz.games), starting your own copy of the game connected to the server.
+
+- **It shows exactly what it will change before it changes anything:** every file, line and byte
+  count.
+- **It keeps a backup of everything it changes**, and Undo puts it back.
+- **It never downloads or ships game files.** It changes a few bytes or lines in your own copy, or,
+  with "Save copies instead", writes the changed files to a folder for you to move over yourself.
+- **Every release is built by GitHub Actions from this source**, with its SHA-256 alongside, so
+  you can check your download matches.
+
+Runs on Windows 95 and every later Windows. One small exe, no installer: `opnheat.exe`.
+
+## Games
+
+| Game | What it changes | Undo |
+|---|---|---|
+| Star Wars: Republic Commando | In `GameData\System\GameSpyMgr.dll`, 3 server names, 30 bytes: `%s.available.gamespy.com`, `%s.master.gamespy.com` and `%s.ms%d.gamespy.com` become `….opnheat.net`. The in-game server list then shows OpnHeat's servers. | the backup `GameSpyMgr.dll.heat-backup` |
+| …and to host servers | `AdvertiseServer=2` under `[IpDrv.MasterServerUplink]` in `GameData\System\System.ini` | the old value |
+| Unreal Tournament 3 | In `Binaries\UT3.exe`, 5 copies of `u3.epicgames.com` become `u3.opnheat.net` (55 bytes). Signing in then needs an OpnHeat login. | the backup `UT3.exe.heat-backup` |
+| Unreal Tournament 2004 / 2003 | `MasterServerList=(Address="utmaster.opnheat.net",Port=28902)` added under `[IpDrv.MasterServerLink]` in `System\UT2004.ini` / `UT2003.ini`, after the masters already listed | that line removed |
+| Unreal Tournament (UT99) | `ListFactories[n]=UBrowser.UBrowserGSpyFact,MasterServerAddress=master.opnheat.net,MasterServerTCPPort=28900,GameName=ut` under `[UBrowserAll]` in `System\UnrealTournament.ini`, at the first free n (the browser stops at a gap) | that line removed |
+| …with OldUnreal's patch 469 | also `bKeepMasterServer=True` under `[UBrowser.UBrowserMainClientWindow]`; otherwise 469 replaces the list from OldUnreal's online list at every start | the old value |
+| …and to announce servers | `ServerActors=IpServer.UdpServerUplink MasterServerAddress=master.opnheat.net MasterServerPort=27900` under `[Engine.GameEngine]` | that line removed |
+| Unreal / Unreal Gold | `ListFactories[n]=…GameName=unreal` under `[UBrowserAll]` in `System\Unreal.ini` (226), or an unnumbered `ListFactories=` under `[UBrowserServerListWindow UBrowserAll]` (227) | that line removed |
+
+INI files are also copied once to `<name>.heat-backup`. Masters already listed stay. If OpnHeat
+was already in a game's list before the launcher touched it, Undo leaves that line alone. A file
+that isn't exactly a version the launcher knows is left alone. Steam's "Verify integrity of game
+files" also undoes changes to Steam games' files.
+
+## Using it
+
+Run `opnheat.exe`. It sets up HEAT's `heat://` Join links and opens **Patch games for OpnHeat**:
+
+- every copy of each game it found, ticked if it isn't set up yet;
+- **What Apply will do**, spelled out;
+- **Apply**, **Save copies instead** (writes the changed files and a README saying where each goes
+  into `OpnHeat copies\` beside the exe, and touches no game), and **Undo selected**;
+- **Folder...** on each row points it at another folder, and **Add copy...** adds another copy of a
+  game, for installs it didn't find or more than one.
+
+Close the games first: some rewrite their INI files when they quit.
+
+### Finding games
+
+Folders set in `opnheat.ini` win (`[<id>] folder=`, `folder2=` … `folder8=`). With none set for a
+game, it lists every copy it finds in GOG's records (`HKLM\Software\GOG.com\Games`), Steam's
+libraries (`steamapps\libraryfolders.vdf` and each game's `appmanifest_<app>.acf`), and the retail
+installers' records (`HKLM\Software\Unreal Technology\Installed Apps`). Game ids: `swrc`, `ut3`,
+`ut2004`, `ut2003`, `ut99`, `unreal`.
+
+`opnheat.ini`, beside the exe, also holds Undo's records for each copy, in sections named
+`[<id> <folder>]`.
+
+### Command line
+
+```text
+opnheat                                        set up heat:// links and open the window
+opnheat /setup                                 just open the window
+opnheat /url:"heat://join/swrc/1.2.3.4:7777"   join a Republic Commando server
+opnheat /url:"heat://setup"                    open the window (heat://host/swrc ticks RC's hosting)
+opnheat /undo:<id>                             undo every copy of one game
+opnheat /register                              set up heat:// links and say so
+```
+
+A web page can make a `heat://` link, so a link is never trusted: a Join address must be exactly
+an IPv4 address and port, and the setup links only open the window. Nothing changes until you
+click a button.
+
+## Building
+
+With [Open Watcom v2](https://github.com/open-watcom/open-watcom-v2):
+
+```bash
+./build.sh             # -> dist/opnheat.exe, warning-free
+./test.sh              # self-test: links, addresses, patches, Steam's files, ini edits
+```
+
+It imports only KERNEL32, USER32, GDI32 and ADVAPI32, all as Windows 95 had them.
+
+This repository is published from OpnHeat's main repository; issues and pull requests are welcome
+here.
+
+MIT licensed.

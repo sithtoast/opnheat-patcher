@@ -1,0 +1,45 @@
+# Builds opnheat.exe from this commit with Open Watcom, runs the self-test, and publishes the exe
+# with its SHA-256. A v* tag makes a release, so every download can be traced to its source.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: open-watcom/setup-watcom@v0
+        with:
+          version: "2.0"
+      - name: Build
+        run: ./build.sh
+      - name: Self-test
+        run: ./test.sh
+      - name: Checksum
+        run: cd dist && sha256sum opnheat.exe > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opnheat
+          path: |
+            dist/opnheat.exe
+            dist/SHA256SUMS
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" dist/opnheat.exe dist/SHA256SUMS
+          --title "OpnHeat Launcher $GITHUB_REF_NAME"
+          --notes "Built by GitHub Actions from this tag's commit, with the self-test passing. Check your download against SHA256SUMS."

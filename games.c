@@ -1,0 +1,928 @@
+/* Games OpnHeat Launcher can point at OpnHeat (clean-room).
+ *
+ * Two kinds of change:
+ *   - bytes: a server name inside one of the game's files is swapped for OpnHeat's, the same
+ *     length or shorter, after copying the file to <name>.heat-backup. Republic Commando's
+ *     GameSpyMgr.dll (gamespy.com -> opnheat.net) and UT3's UT3.exe (u3.epicgames.com ->
+ *     u3.opnheat.net). A file that isn't exactly the version we know is left alone.
+ *   - ini: OpnHeat's master is added to the game's list of masters, after the ones already there,
+ *     after copying the ini to <name>.heat-backup once. Undo removes only our lines.
+ * README.md lists every change, game by game.
+ *
+ * Games are found from opnheat.ini's [<id>] folder=, folder2= ... (folders the player set win), or
+ * else GOG's records, Steam's libraries and the retail installer's record, every copy found. Undo's
+ * records are kept per copy, in a section named "<id> <folder>". Windows 95-era functions only (KERNEL32, USER32,
+ * ADVAPI32), like the rest of the launcher.
+ */
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "games.h"
+#include "heatlink.h"
+
+#define UT3_FROM "u3.epicgames.com"
+#define UT3_TO   "u3.opnheat.net"
+#define UT3_COPIES 5
+#define UE2_LINE "MasterServerList=(Address=\"utmaster.opnheat.net\",Port=28902)"
+#define UB_ADDR  "master.opnheat.net"
+#define UT99_FACT "UBrowser.UBrowserGSpyFact,MasterServerAddress=master.opnheat.net,MasterServerTCPPort=28900,GameName=ut"
+#define UNR_FACT  "UBrowser.UBrowserGSpyFact,MasterServerAddress=master.opnheat.net,MasterServerTCPPort=28900,GameName=unreal"
+#define UT99_UPLINK "ServerActors=IpServer.UdpServerUplink MasterServerAddress=master.opnheat.net MasterServerPort=27900"
+
+const GameDef gameDefs[GAME_COUNT] = {
+    { "swrc",   "Star Wars: Republic Commando", GK_BYTES, "GameData\\System\\GameSpyMgr.dll", "Republic Commando", "6000",  NULL,
+      "Also set it up to host servers" },
+    { "ut3",    "Unreal Tournament 3",          GK_BYTES, "Binaries\\UT3.exe",               NULL,                "13210", NULL, NULL },
+    { "ut2004", "Unreal Tournament 2004",       GK_INI,   "System\\UT2004.ini",              "Unreal Tournament 2004", "13230",
+      "Software\\Unreal Technology\\Installed Apps\\UT2004", NULL },
+    { "ut2003", "Unreal Tournament 2003",       GK_INI,   "System\\UT2003.ini",              NULL,                NULL,
+      "Software\\Unreal Technology\\Installed Apps\\UT2003", NULL },
+    { "ut99",   "Unreal Tournament (UT99)",     GK_INI,   "System\\UnrealTournament.ini",    "Unreal Tournament", "13240",
+      "Software\\Unreal Technology\\Installed Apps\\UnrealTournament", "Also announce servers from this copy" },
+    { "unreal", "Unreal / Unreal Gold",         GK_INI,   "System\\Unreal.ini",              "Unreal Gold",       "13250",
+      "Software\\Unreal Technology\\Installed Apps\\Unreal Gold", NULL },
+};
+
+/* ------------------------------------------------------------ small helpers */
+
+static int Exists(const char *path) { return GetFileAttributes(path) != 0xFFFFFFFF; }
+
+static void Append(char *out, int size, const char *s)
+{
+    int n = (int)strlen(out);
+    if (n < size - 1) { strncpy(out + n, s, size - 1 - n); out[size - 1] = 0; }
+}
+
+static int RegStr(HKEY root, const char *sub, const char *name, char *out, DWORD size)
+{
+    HKEY k;
+    DWORD type, n = size;
+    out[0] = 0;
+    if (RegOpenKeyEx(root, sub, 0, KEY_READ, &k) != ERROR_SUCCESS) return 0;
+    if (RegQueryValueEx(k, name, NULL, &type, (BYTE *)out, &n) != ERROR_SUCCESS || type != REG_SZ) out[0] = 0;
+    out[size - 1] = 0;
+    RegCloseKey(k);
+    return out[0] != 0;
+}
+
+static void Tidy(char *s)
+{
+    size_t n;
+    char *p;
+    for (p = s; *p; p++) if (*p == '/') *p = '\\';
+    n = strlen(s);
+    while (n > 0 && s[n - 1] == '\\') s[--n] = 0;
+}
+
+static const char *StrStrI(const char *hay, const char *needle)
+{
+    size_t n = strlen(needle);
+    if (!n) return hay;
+    for (; *hay; hay++) if (!strnicmp(hay, needle, n)) return hay;
+    return NULL;
+}
+
+static char *ReadText(const char *path, long *len)
+{
+    HANDLE f = CreateFile(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    char *buf;
+    DWORD got, size;
+    if (f == INVALID_HANDLE_VALUE) return NULL;
+    size = GetFileSize(f, NULL);
+    buf = size == 0xFFFFFFFF ? NULL : (char *)malloc(size + 1);
+    if (buf && (!ReadFile(f, buf, size, &got, NULL) || got != size)) { free(buf); buf = NULL; }
+    CloseHandle(f);
+    if (buf) { buf[size] = 0; if (len) *len = (long)size; }
+    return buf;
+}
+
+static int WriteBytes(const char *path, const void *buf, long len)
+{
+    HANDLE f = CreateFile(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD put;
+    int ok;
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    ok = WriteFile(f, buf, (DWORD)len, &put, NULL) && (long)put == len;
+    CloseHandle(f);
+    return ok;
+}
+
+/* ------------------------------------------------------------ byte patches */
+
+long PatchCount(const unsigned char *buf, long len, const unsigned char *pat, long n)
+{
+    long i, count = 0;
+    for (i = 0; i + n <= len; i++) if (buf[i] == pat[0] && !memcmp(buf + i, pat, n)) count++;
+    return count;
+}
+
+long PatchReplace(unsigned char *buf, long len, const unsigned char *from, const unsigned char *to, long n)
+{
+    long i, count = 0;
+    for (i = 0; i + n <= len; i++)
+        if (buf[i] == from[0] && !memcmp(buf + i, from, n)) { memcpy(buf + i, to, n); count++; i += n - 1; }
+    return count;
+}
+
+/* UT3's name, NUL-terminated, and ours padded with NULs to the same length. */
+static void Ut3Names(unsigned char *from, unsigned char *to)
+{
+    memset(from, 0, sizeof UT3_FROM);
+    memset(to, 0, sizeof UT3_FROM);
+    memcpy(from, UT3_FROM, sizeof UT3_FROM);
+    memcpy(to, UT3_TO, sizeof UT3_TO);
+}
+
+/* State of a byte-patched file. */
+static int BytesState(const Game *g, const unsigned char *buf, long len)
+{
+    if (!strcmp(g->def->id, "swrc")) {
+        unsigned char *copy = (unsigned char *)malloc(len > 0 ? len : 1);
+        int already, r;
+        if (!copy) return ST_UNKNOWN;
+        memcpy(copy, buf, len);
+        r = HeatPatch(copy, len, &already);
+        free(copy);
+        if (r != 3) return ST_UNKNOWN;
+        if (already == 3) return ST_PATCHED;
+        return already == 0 ? ST_ORIGINAL : ST_UNKNOWN;
+    } else {
+        unsigned char from[sizeof UT3_FROM], to[sizeof UT3_FROM];
+        long a, b;
+        Ut3Names(from, to);
+        a = PatchCount(buf, len, from, sizeof UT3_FROM);
+        b = PatchCount(buf, len, to, sizeof UT3_FROM);
+        if (a == UT3_COPIES && b == 0) return ST_ORIGINAL;
+        if (a == 0 && b == UT3_COPIES) return ST_PATCHED;
+        return ST_UNKNOWN;
+    }
+}
+
+/* ------------------------------------------------------------ ini text */
+
+/* The section's body: from the line after its header to the next header (or the end). */
+static int Section(const char *text, const char *section, long *start, long *end)
+{
+    const char *p = text;
+    size_t n = strlen(section);
+    while (*p) {
+        const char *line = p, *q = p;
+        while (*q == ' ' || *q == '\t') q++;
+        while (*p && *p != '\n') p++;
+        if (*p) p++;
+        if (*q == '[' && !strnicmp(q + 1, section, n) && q[1 + n] == ']') {
+            const char *b = p;
+            *start = (long)(b - text);
+            while (*p) {
+                const char *r = p;
+                while (*r == ' ' || *r == '\t') r++;
+                if (*r == '[') break;
+                while (*p && *p != '\n') p++;
+                if (*p) p++;
+            }
+            *end = (long)(p - text);
+            (void)line;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Calls fn for each line of the section; fn returns nonzero to stop. */
+static int LineStarts(const char *line, const char *key)
+{
+    size_t n = strlen(key);
+    while (*line == ' ' || *line == '\t') line++;
+    return !strnicmp(line, key, n);
+}
+
+int IniHas(const char *text, const char *section, const char *needle)
+{
+    long s, e, i;
+    if (!Section(text, section, &s, &e)) return 0;
+    for (i = s; i < e;) {
+        long j = i;
+        while (j < e && text[j] != '\n') j++;
+        {
+            char line[1024];
+            long n = j - i < (long)sizeof line - 1 ? j - i : (long)sizeof line - 1;
+            memcpy(line, text + i, n);
+            line[n] = 0;
+            if (StrStrI(line, needle)) return 1;
+        }
+        i = j + 1;
+    }
+    return 0;
+}
+
+int IniGet(const char *text, const char *section, const char *key, char *out, int size)
+{
+    long s, e, i;
+    size_t kn = strlen(key);
+    out[0] = 0;
+    if (!Section(text, section, &s, &e)) return 0;
+    for (i = s; i < e;) {
+        long j = i, k = i;
+        while (j < e && text[j] != '\n') j++;
+        while (k < j && (text[k] == ' ' || text[k] == '\t')) k++;
+        if (j - k > (long)kn && !strnicmp(text + k, key, kn) && text[k + kn] == '=') {
+            long v = k + kn + 1, w = j, n;
+            while (w > v && (text[w - 1] == '\r' || text[w - 1] == ' ')) w--;
+            n = w - v < size - 1 ? w - v : size - 1;
+            memcpy(out, text + v, n);
+            out[n] = 0;
+            return 1;
+        }
+        i = j + 1;
+    }
+    return 0;
+}
+
+/* The first n with no "key[n]=" line in the section: UT99's browser reads [0] upward and stops at
+ * the first gap, so that's the one it will see. */
+int IniNextIndex(const char *text, const char *section, const char *key)
+{
+    int n;
+    for (n = 0; n < 64; n++) {
+        char k[64], v[8];
+        sprintf(k, "%s[%d]", key, n);
+        if (!IniGet(text, section, k, v, sizeof v) && !IniHas(text, section, k)) return n;
+    }
+    return -1;
+}
+
+static const char *Eol(const char *text) { return strstr(text, "\r\n") || !strchr(text, '\n') ? "\r\n" : "\n"; }
+
+static int Splice(char **text, long at, long cut, const char *ins)
+{
+    long len = (long)strlen(*text), n = (long)strlen(ins);
+    char *t = (char *)malloc(len - cut + n + 1);
+    if (!t) return 0;
+    memcpy(t, *text, at);
+    memcpy(t + at, ins, n);
+    memcpy(t + at + n, *text + at + cut, len - at - cut + 1);
+    free(*text);
+    *text = t;
+    return 1;
+}
+
+/* Put line in the section after its last line starting with afterKey (or at the section's start),
+ * making the section if it isn't there. */
+int IniInsert(char **text, const char *section, const char *afterKey, const char *line)
+{
+    const char *eol = Eol(*text);
+    char ins[1200];
+    long s, e, i, at;
+    if (strlen(line) > 1000) return 0;
+    if (!Section(*text, section, &s, &e)) {
+        long len = (long)strlen(*text);
+        sprintf(ins, "%s[%s]%s%s%s", len && (*text)[len - 1] != '\n' ? eol : "", section, eol, line, eol);
+        return Splice(text, len, 0, ins);
+    }
+    at = s;
+    for (i = s; i < e;) {
+        long j = i;
+        while (j < e && (*text)[j] != '\n') j++;
+        if (afterKey && LineStarts(*text + i, afterKey)) at = j < e ? j + 1 : j;
+        i = j + 1;
+    }
+    if (at > 0 && (*text)[at - 1] != '\n') { sprintf(ins, "%s%s", eol, line); return Splice(text, at, 0, ins); }
+    sprintf(ins, "%s%s", line, eol);
+    return Splice(text, at, 0, ins);
+}
+
+/* Set key=value in the section: replace its line, or add one. */
+int IniSet(char **text, const char *section, const char *key, const char *value)
+{
+    long s, e, i;
+    size_t kn = strlen(key);
+    char line[512];
+    if (strlen(key) + strlen(value) > 500) return 0;
+    sprintf(line, "%s=%s", key, value);
+    if (Section(*text, section, &s, &e)) {
+        for (i = s; i < e;) {
+            long j = i, k = i;
+            while (j < e && (*text)[j] != '\n') j++;
+            while (k < j && ((*text)[k] == ' ' || (*text)[k] == '\t')) k++;
+            if (j - k > (long)kn && !strnicmp(*text + k, key, kn) && (*text)[k + kn] == '=') {
+                long w = j;
+                if (w > i && (*text)[w - 1] == '\r') w--;
+                return Splice(text, i, w - i, line);
+            }
+            i = j + 1;
+        }
+    }
+    return IniInsert(text, section, NULL, line);
+}
+
+/* Remove every line in the section that contains needle. Returns how many. */
+int IniRemove(char **text, const char *section, const char *needle)
+{
+    int removed = 0;
+    for (;;) {
+        long s, e, i, hit = -1, hitEnd = 0;
+        if (!Section(*text, section, &s, &e)) return removed;
+        for (i = s; i < e && hit < 0;) {
+            long j = i;
+            char line[1024];
+            long n;
+            while (j < e && (*text)[j] != '\n') j++;
+            n = j - i < (long)sizeof line - 1 ? j - i : (long)sizeof line - 1;
+            memcpy(line, *text + i, n);
+            line[n] = 0;
+            if (StrStrI(line, needle)) { hit = i; hitEnd = j < e ? j + 1 : j; }
+            i = j + 1;
+        }
+        if (hit < 0 || !Splice(text, hit, hitEnd - hit, "")) return removed;
+        removed++;
+    }
+}
+
+/* ------------------------------------------------------------ finding games */
+
+/* Steam's library folders from libraryfolders.vdf: each "path" value (and the old format's
+ * numbered values) that looks like a folder. */
+int VdfLibraries(const char *text, char (*out)[MAX_PATH], int max)
+{
+    char prev[MAX_PATH], tok[MAX_PATH];
+    int count = 0;
+    const char *p = text;
+    prev[0] = 0;
+    while ((p = strchr(p, '"')) != NULL) {
+        int n = 0;
+        p++;
+        while (*p && *p != '"' && n < MAX_PATH - 1) {
+            if (*p == '\\' && p[1]) p++;
+            tok[n++] = *p++;
+        }
+        tok[n] = 0;
+        if (*p == '"') p++;
+        if (n > 2 && tok[1] == ':' && (!stricmp(prev, "path") || (prev[0] >= '0' && prev[0] <= '9' && strspn(prev, "0123456789") == strlen(prev)))) {
+            int i, dup = 0;
+            Tidy(tok);
+            for (i = 0; i < count; i++) if (!stricmp(out[i], tok)) dup = 1;
+            if (!dup && count < max) strcpy(out[count++], tok);
+        }
+        strcpy(prev, tok);
+    }
+    return count;
+}
+
+/* The quoted value after "key" in a Steam .acf or .vdf. */
+int VdfValue(const char *text, const char *key, char *out, int size)
+{
+    char pat[80];
+    const char *p;
+    int n = 0;
+    out[0] = 0;
+    if (strlen(key) > 70) return 0;
+    sprintf(pat, "\"%s\"", key);
+    if (!(p = StrStrI(text, pat))) return 0;
+    p += strlen(pat);
+    if (!(p = strchr(p, '"'))) return 0;
+    p++;
+    while (*p && *p != '"' && n < size - 1) {
+        if (*p == '\\' && p[1]) p++;
+        out[n++] = *p++;
+    }
+    out[n] = 0;
+    return n > 0;
+}
+
+static int FindSteam(const char *app, char *folder, int size)
+{
+    char steam[MAX_PATH], path[MAX_PATH * 2], libs[16][MAX_PATH];
+    char *vdf;
+    int i, n = 0;
+    if (!RegStr(HKEY_CURRENT_USER, "Software\\Valve\\Steam", "SteamPath", steam, sizeof steam)) return 0;
+    Tidy(steam);
+    strcpy(libs[n++], steam);
+    sprintf(path, "%s\\steamapps\\libraryfolders.vdf", steam);
+    if ((vdf = ReadText(path, NULL)) != NULL) {
+        n += VdfLibraries(vdf, libs + n, 16 - n);
+        free(vdf);
+    }
+    for (i = 0; i < n; i++) {
+        char *acf, dir[MAX_PATH];
+        sprintf(path, "%s\\steamapps\\appmanifest_%s.acf", libs[i], app);
+        if (!(acf = ReadText(path, NULL))) continue;
+        if (VdfValue(acf, "installdir", dir, sizeof dir) && strlen(libs[i]) + strlen(dir) + 20 < (size_t)size) {
+            sprintf(folder, "%s\\steamapps\\common\\%s", libs[i], dir);
+            free(acf);
+            return 1;
+        }
+        free(acf);
+    }
+    return 0;
+}
+
+static int FindGog(const char *name, char *folder, int size)
+{
+    HKEY root;
+    char sub[64], key[128], title[128];
+    DWORD i;
+    int found = 0;
+    if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, "Software\\GOG.com\\Games", 0, KEY_READ, &root) != ERROR_SUCCESS) return 0;
+    for (i = 0; !found && RegEnumKey(root, i, sub, sizeof sub) == ERROR_SUCCESS; i++) {
+        sprintf(key, "Software\\GOG.com\\Games\\%s", sub);
+        if (RegStr(HKEY_LOCAL_MACHINE, key, "gameName", title, sizeof title) && StrStrI(title, name) &&
+            RegStr(HKEY_LOCAL_MACHINE, key, "path", folder, (DWORD)size))
+            found = 1;
+    }
+    RegCloseKey(root);
+    return found;
+}
+
+static int Has(const Game *g)
+{
+    char path[MAX_PATH * 2];
+    sprintf(path, "%s\\%s", g->folder, g->def->file);
+    return g->folder[0] && Exists(path);
+}
+
+static void Inspect(Game *g);
+
+/* opnheat.ini's folder keys for a game: folder, folder2 ... folder8. */
+static void FolderKey(int slot, char *key) { if (slot <= 1) strcpy(key, "folder"); else sprintf(key, "folder%d", slot); }
+
+/* Add a copy of game d at folder unless it's already listed. */
+static int AddCopy(Game *out, int n, int max, const GameDef *d, const char *folder, const char *source, int slot)
+{
+    int i;
+    Game *g;
+    char f[MAX_PATH];
+    if (n >= max || !folder[0]) return n;
+    strncpy(f, folder, sizeof f - 1);
+    f[sizeof f - 1] = 0;
+    Tidy(f);
+    for (i = 0; i < n; i++) if (out[i].def == d && !stricmp(out[i].folder, f)) return n;
+    g = &out[n];
+    memset(g, 0, sizeof *g);
+    g->def = d;
+    strcpy(g->folder, f);
+    strcpy(g->source, source);
+    g->slot = slot;
+    if (Has(g)) Inspect(g);
+    else if (slot) g->state = ST_MISSING;        /* one the player set that's gone: show it */
+    else return n;                               /* a stale record elsewhere: not this game */
+    return n + 1;
+}
+
+int GamesFind(Game *out, int max, const char *ini)
+{
+    int i, n = 0;
+    for (i = 0; i < GAME_COUNT; i++) {
+        const GameDef *d = &gameDefs[i];
+        int first = n, slot;
+        char folder[MAX_PATH], key[16];
+        /* Folders the player set win; without any, every copy found is listed. */
+        for (slot = 1; slot <= MAX_COPIES; slot++) {
+            FolderKey(slot, key);
+            GetPrivateProfileString(d->id, key, "", folder, sizeof folder, ini);
+            n = AddCopy(out, n, max, d, folder, "opnheat.ini", slot);
+        }
+        if (n == first) {
+            if (d->gogName && FindGog(d->gogName, folder, sizeof folder)) n = AddCopy(out, n, max, d, folder, "GOG", 0);
+            if (d->steamApp && FindSteam(d->steamApp, folder, sizeof folder)) n = AddCopy(out, n, max, d, folder, "Steam", 0);
+            if (d->retailKey && RegStr(HKEY_LOCAL_MACHINE, d->retailKey, "Folder", folder, sizeof folder)) n = AddCopy(out, n, max, d, folder, "retail", 0);
+        }
+        if (n == first && n < max) {             /* not found: one row to say so */
+            memset(&out[n], 0, sizeof out[n]);
+            out[n].def = d;
+            out[n].state = ST_MISSING;
+            n++;
+        }
+    }
+    return n;
+}
+
+/* Write the game's folder list to opnheat.ini: the copies listed now (rows first..last of games),
+ * with row `row` changed to folder ("" removes it), or folder added when row is -1. Once a game
+ * has a list there, detection is skipped for it. Returns 0, or 1 if the folder doesn't hold the
+ * game's file. */
+int GamesSetFolder(const Game *games, int count, int row, const GameDef *d, const char *folder, const char *ini)
+{
+    char key[16], f[MAX_PATH], path[MAX_PATH * 2];
+    int i, slot = 1;
+    strncpy(f, folder, sizeof f - 1);
+    f[sizeof f - 1] = 0;
+    Tidy(f);
+    if (f[0]) {
+        sprintf(path, "%s\\%s", f, d->file);
+        if (!Exists(path)) return 1;
+    }
+    for (i = 0; i < count && slot <= MAX_COPIES; i++) {
+        const char *keep;
+        if (games[i].def != d) continue;
+        keep = i == row ? f : games[i].folder;
+        if (!keep[0]) continue;
+        FolderKey(slot++, key);
+        WritePrivateProfileString(d->id, key, keep, ini);
+    }
+    if (row < 0 && f[0] && slot <= MAX_COPIES) { FolderKey(slot++, key); WritePrivateProfileString(d->id, key, f, ini); }
+    for (; slot <= MAX_COPIES; slot++) { FolderKey(slot, key); WritePrivateProfileString(d->id, key, NULL, ini); }
+    return 0;
+}
+
+/* Where the file is, and (for byte games) its backup. */
+static void Paths(const Game *g, char *file, char *backup)
+{
+    sprintf(file, "%s\\%s", g->folder, g->def->file);
+    sprintf(backup, "%s.heat-backup", file);
+}
+
+static const char *UbSection(const Game *g)
+{
+    return g->variant == 227 ? "UBrowserServerListWindow UBrowserAll" : "UBrowserAll";
+}
+
+static void Inspect(Game *g)
+{
+    char file[MAX_PATH * 2], backup[MAX_PATH * 2 + 16];
+    Paths(g, file, backup);
+    if (g->def->kind == GK_BYTES) {
+        HANDLE f = CreateFile(file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        DWORD size, got;
+        unsigned char *buf;
+        g->state = ST_UNKNOWN;
+        if (f == INVALID_HANDLE_VALUE) return;
+        size = GetFileSize(f, NULL);
+        buf = size == 0xFFFFFFFF ? NULL : (unsigned char *)malloc(size ? size : 1);
+        if (buf && ReadFile(f, buf, size, &got, NULL) && got == size) g->state = BytesState(g, buf, (long)size);
+        free(buf);
+        CloseHandle(f);
+        if (!strcmp(g->def->id, "swrc")) {
+            char sysini[MAX_PATH * 2], v[8];
+            sprintf(sysini, "%s\\GameData\\System\\System.ini", g->folder);
+            GetPrivateProfileString("IpDrv.MasterServerUplink", "AdvertiseServer", "", v, sizeof v, sysini);
+            g->hosting = g->state == ST_PATCHED && !strcmp(v, "2");
+        }
+    } else {
+        char *t = ReadText(file, NULL), v[16];
+        long s, e;
+        if (!t) { g->state = ST_UNKNOWN; return; }
+        if (!strcmp(g->def->id, "ut99") && IniGet(t, "UBrowser.UBrowserMainClientWindow", "bKeepMasterServer", v, sizeof v))
+            g->variant = 469;
+        if (!strcmp(g->def->id, "unreal") && Section(t, "UBrowserServerListWindow UBrowserAll", &s, &e))
+            g->variant = 227;
+        if (!strncmp(g->def->id, "ut200", 5))
+            g->state = IniHas(t, "IpDrv.MasterServerLink", "utmaster.opnheat.net") ? ST_PATCHED : ST_ORIGINAL;
+        else
+            g->state = IniHas(t, UbSection(g), UB_ADDR) ? ST_PATCHED : ST_ORIGINAL;
+        if (!strcmp(g->def->id, "ut99")) {
+            g->hosting = IniHas(t, "Engine.GameEngine", UB_ADDR);
+            if (g->state == ST_PATCHED && g->variant == 469 &&
+                (!IniGet(t, "UBrowser.UBrowserMainClientWindow", "bKeepMasterServer", v, sizeof v) || stricmp(v, "True")))
+                g->state = ST_ORIGINAL;          /* 469 would replace the list at the next start */
+        }
+        free(t);
+    }
+}
+
+const char *GameStateText(const Game *g)
+{
+    switch (g->state) {
+    case ST_MISSING:  return "not found";
+    case ST_ORIGINAL: return "not set up";
+    case ST_PATCHED:  return g->hosting ? "set up for OpnHeat, hosting too" : "set up for OpnHeat";
+    default:          return "a version OpnHeat Launcher doesn't know: left alone";
+    }
+}
+
+/* ------------------------------------------------------------ describe */
+
+void GameDescribe(const Game *g, int host, char *out, int size)
+{
+    char line[MAX_PATH * 2 + 200];
+    const char *id = g->def->id;
+    host = host && g->def->hostText;           /* only games with a hosting option */
+    out[0] = 0;
+    sprintf(line, "%s\r\n", g->def->title);
+    Append(out, size, line);
+    if (g->state == ST_UNKNOWN) { Append(out, size, "  Left alone: its file isn't a version this launcher knows.\r\n"); return; }
+    if (g->state == ST_PATCHED && !(host && !g->hosting)) { Append(out, size, "  Already set up. Nothing to do.\r\n"); return; }
+    if (!strcmp(id, "swrc")) {
+        if (g->state != ST_PATCHED) {
+            Append(out, size,
+                "  Copy GameData\\System\\GameSpyMgr.dll to GameSpyMgr.dll.heat-backup\r\n"
+                "  In GameSpyMgr.dll, change 3 server names (30 bytes):\r\n"
+                "    %s.available.gamespy.com -> %s.available.opnheat.net\r\n"
+                "    %s.master.gamespy.com    -> %s.master.opnheat.net\r\n"
+                "    %s.ms%d.gamespy.com      -> %s.ms%d.opnheat.net\r\n"
+                "  The in-game server list then shows OpnHeat's servers.\r\n");
+        }
+        if (host && !g->hosting)
+            Append(out, size, "  In GameData\\System\\System.ini, [IpDrv.MasterServerUplink]:\r\n"
+                              "    AdvertiseServer=2 (servers announce themselves to OpnHeat)\r\n");
+    } else if (!strcmp(id, "ut3")) {
+        Append(out, size,
+            "  Copy Binaries\\UT3.exe to UT3.exe.heat-backup (about 28 MB)\r\n"
+            "  In UT3.exe, change 5 copies of one server name (55 bytes):\r\n"
+            "    u3.epicgames.com -> u3.opnheat.net\r\n"
+            "  Signing in then uses OpnHeat. You need an OpnHeat login: ask in HEAT's lobby.\r\n"
+            "  Servers start with -login=<name> -password=<key>.\r\n");
+    } else if (!strncmp(id, "ut200", 5)) {
+        sprintf(line,
+            "  Copy %s to %s.heat-backup (once)\r\n"
+            "  In it, [IpDrv.MasterServerLink], add after the masters already listed:\r\n"
+            "    %s\r\n"
+            "  Masters already there stay. Servers from this copy announce to it too.\r\n",
+            g->def->file, strrchr(g->def->file, '\\') + 1, UE2_LINE);
+        Append(out, size, line);
+    } else if (!strcmp(id, "ut99")) {
+        sprintf(line,
+            "  Copy System\\UnrealTournament.ini to UnrealTournament.ini.heat-backup (once)\r\n"
+            "  In it, [UBrowserAll], add after the masters already listed:\r\n"
+            "    ListFactories[n]=%s\r\n", UT99_FACT);
+        if (g->state != ST_PATCHED || g->variant == 469) Append(out, size, line);
+        if (g->variant == 469)
+            Append(out, size, "  OldUnreal's patch (469) replaces this list from its own online list at every start,\r\n"
+                              "  so also set bKeepMasterServer=True in [UBrowser.UBrowserMainClientWindow].\r\n"
+                              "  OldUnreal's later changes to its list then won't reach this copy.\r\n");
+        if (host && !g->hosting) {
+            sprintf(line, "  In [Engine.GameEngine], add:\r\n    %s\r\n", UT99_UPLINK);
+            Append(out, size, line);
+        }
+    } else {
+        if (g->variant == 227)
+            sprintf(line, "  Copy System\\Unreal.ini to Unreal.ini.heat-backup (once)\r\n"
+                          "  In it, [UBrowserServerListWindow UBrowserAll], add:\r\n    ListFactories=%s\r\n", UNR_FACT);
+        else
+            sprintf(line, "  Copy System\\Unreal.ini to Unreal.ini.heat-backup (once)\r\n"
+                          "  In it, [UBrowserAll], add after the masters already listed:\r\n    ListFactories[n]=%s\r\n", UNR_FACT);
+        Append(out, size, line);
+    }
+}
+
+/* ------------------------------------------------------------ apply and undo */
+
+static void Report(char *report, int size, const Game *g, const char *what)
+{
+    char line[400];
+    sprintf(line, "%s: %s\r\n", g->def->title, what);
+    Append(report, size, line);
+}
+
+/* Undo's records for one copy of a game live in opnheat.ini's "[<id> <folder>]" section. */
+static void Rec(const Game *g, char *sec) { sprintf(sec, "%s %s", g->def->id, g->folder); }
+
+static void Remember(const char *ini, const Game *g, const char *key, const char *value)
+{
+    char was[16], sec[MAX_PATH + 16];
+    Rec(g, sec);
+    GetPrivateProfileString(sec, key, "", was, sizeof was, ini);
+    if (!was[0]) WritePrivateProfileString(sec, key, value[0] ? value : "(none)", ini);
+}
+
+static void Recall(const char *ini, const Game *g, const char *key, char *out, int size)
+{
+    char sec[MAX_PATH + 16];
+    Rec(g, sec);
+    GetPrivateProfileString(sec, key, "", out, size, ini);
+}
+
+static void Forget(const char *ini, const Game *g, const char *key)
+{
+    char sec[MAX_PATH + 16];
+    Rec(g, sec);
+    WritePrivateProfileString(sec, key, NULL, ini);
+}
+
+/* The game's file as it should be: bytes patched, or the ini with our lines. ini (opnheat.ini)
+ * gets the values Undo will put back; NULL when only saving copies. *added says which lines were
+ * added (ADDED_LIST, ADDED_HOST), so Undo removes only those, never ones the player had. */
+#define ADDED_LIST 1
+#define ADDED_HOST 2
+static int Build(const Game *g, int host, const char *ini, char **out, long *outLen, int *added, char *report, int size)
+{
+    char file[MAX_PATH * 2], backup[MAX_PATH * 2 + 16], line[512], v[16];
+    char *t;
+    long len;
+    int ok = 1;
+    *added = 0;
+    Paths(g, file, backup);
+    if (!(t = ReadText(file, &len))) { Report(report, size, g, "can't read its file. Nothing changed."); return 1; }
+    if (g->def->kind == GK_BYTES) {
+        int st = BytesState(g, (unsigned char *)t, len);
+        if (st == ST_ORIGINAL) {
+            if (!strcmp(g->def->id, "swrc")) {
+                int already;
+                HeatPatch((unsigned char *)t, len, &already);
+            } else {
+                unsigned char from[sizeof UT3_FROM], to[sizeof UT3_FROM];
+                Ut3Names(from, to);
+                PatchReplace((unsigned char *)t, len, from, to, sizeof UT3_FROM);
+            }
+        } else if (st != ST_PATCHED) {
+            free(t);
+            Report(report, size, g, "not a version this launcher knows. Nothing changed.");
+            return 1;
+        }
+        *out = t;
+        *outLen = len;
+        return 0;
+    }
+    if (!strncmp(g->def->id, "ut200", 5)) {
+        if (!IniHas(t, "IpDrv.MasterServerLink", "utmaster.opnheat.net")) {
+            ok = IniInsert(&t, "IpDrv.MasterServerLink", "MasterServerList", UE2_LINE);
+            *added |= ADDED_LIST;
+        }
+    } else if (!strcmp(g->def->id, "ut99")) {
+        if (!IniHas(t, "UBrowserAll", UB_ADDR)) {
+            int n = IniNextIndex(t, "UBrowserAll", "ListFactories");
+            sprintf(line, "ListFactories[%d]=%s", n, UT99_FACT);
+            ok = n >= 0 && IniInsert(&t, "UBrowserAll", "ListFactories", line);
+            *added |= ADDED_LIST;
+        }
+        if (ok && g->variant == 469) {
+            IniGet(t, "UBrowser.UBrowserMainClientWindow", "bKeepMasterServer", v, sizeof v);
+            if (ini) Remember(ini, g, "keepmaster_was", v);
+            ok = IniSet(&t, "UBrowser.UBrowserMainClientWindow", "bKeepMasterServer", "True");
+        }
+        if (ok && host && !IniHas(t, "Engine.GameEngine", UB_ADDR)) {
+            ok = IniInsert(&t, "Engine.GameEngine", "ServerActors", UT99_UPLINK);
+            *added |= ADDED_HOST;
+        }
+    } else {
+        const char *sec = UbSection(g);
+        if (!IniHas(t, sec, UB_ADDR)) {
+            if (g->variant == 227) {
+                sprintf(line, "ListFactories=%s", UNR_FACT);
+            } else {
+                int n = IniNextIndex(t, sec, "ListFactories");
+                sprintf(line, "ListFactories[%d]=%s", n < 0 ? 0 : n, UNR_FACT);
+                ok = n >= 0;
+            }
+            ok = ok && IniInsert(&t, sec, "ListFactories", line);
+            *added |= ADDED_LIST;
+        }
+    }
+    if (!ok) { free(t); Report(report, size, g, "its ini isn't laid out as expected. Nothing changed."); return 1; }
+    *out = t;
+    *outLen = (long)strlen(t);
+    return 0;
+}
+
+/* Republic Commando's System.ini with AdvertiseServer=2, for hosting. */
+static char *RcHostIni(const Game *g, const char *ini, char *path, long *len)
+{
+    char v[16], *t;
+    sprintf(path, "%s\\GameData\\System\\System.ini", g->folder);
+    if (!(t = ReadText(path, NULL))) return NULL;
+    IniGet(t, "IpDrv.MasterServerUplink", "AdvertiseServer", v, sizeof v);
+    if (ini) Remember(ini, g, "advertise_was", v);
+    if (!IniSet(&t, "IpDrv.MasterServerUplink", "AdvertiseServer", "2")) { free(t); return NULL; }
+    *len = (long)strlen(t);
+    return t;
+}
+
+int GameApply(const Game *g, int host, const char *ini, char *report, int size)
+{
+    char file[MAX_PATH * 2], backup[MAX_PATH * 2 + 16];
+    char *buf;
+    long len;
+    int added;
+    host = host && g->def->hostText;
+    if (g->state == ST_MISSING || g->state == ST_UNKNOWN) { Report(report, size, g, "left alone."); return 1; }
+    if (g->state == ST_PATCHED && !(host && !g->hosting)) { Report(report, size, g, "already set up."); return 0; }
+    if (Build(g, host, ini, &buf, &len, &added, report, size)) return 1;
+    Paths(g, file, backup);
+    if (!Exists(backup) && !CopyFile(file, backup, TRUE)) {
+        free(buf);
+        Report(report, size, g, "can't make the backup (is the folder read-only?). Nothing changed.");
+        return 1;
+    }
+    if (!WriteBytes(file, buf, len)) {
+        free(buf);
+        if (g->def->kind == GK_BYTES) CopyFile(backup, file, FALSE);
+        Report(report, size, g, "can't write its file. Is the game running? Nothing changed.");
+        return 1;
+    }
+    free(buf);
+    if (added & ADDED_LIST) Remember(ini, g, "added_list", "1");
+    if (added & ADDED_HOST) Remember(ini, g, "added_host", "1");
+    if (!strcmp(g->def->id, "swrc") && host && !g->hosting) {
+        char sysini[MAX_PATH * 2];
+        char *t = RcHostIni(g, ini, sysini, &len);
+        if (!t || !WriteBytes(sysini, t, len)) {
+            free(t);
+            Report(report, size, g, "set up to join, but System.ini couldn't be changed for hosting.");
+            return 1;
+        }
+        free(t);
+    }
+    Report(report, size, g, "set up for OpnHeat.");
+    return 0;
+}
+
+/* Make every folder on the way to path. */
+static void MakeDirs(const char *path)
+{
+    char p[MAX_PATH * 2];
+    char *s;
+    strcpy(p, path);
+    for (s = p + 3; *s; s++) if (*s == '\\') { *s = 0; CreateDirectory(p, NULL); *s = '\\'; }
+}
+
+int GameSaveCopy(const Game *g, int host, const char *outdir, char *readme, int rsize, char *report, int size)
+{
+    char dest[MAX_PATH * 3], line[MAX_PATH * 4];
+    char *buf;
+    long len;
+    int added;
+    host = host && g->def->hostText;
+    if (g->state == ST_MISSING || g->state == ST_UNKNOWN) { Report(report, size, g, "left alone."); return 1; }
+    if (Build(g, host, NULL, &buf, &len, &added, report, size)) return 1;
+    sprintf(dest, "%s\\%s\\%s", outdir, g->def->id, g->def->file);
+    MakeDirs(dest);
+    if (!WriteBytes(dest, buf, len)) { free(buf); Report(report, size, g, "can't write the copy."); return 1; }
+    free(buf);
+    sprintf(line, "%s\r\n  Copy %s\\%s\r\n  over %s\\%s\r\n  (keep the original somewhere first)\r\n",
+            g->def->title, g->def->id, g->def->file, g->folder, g->def->file);
+    Append(readme, rsize, line);
+    if (!strcmp(g->def->id, "swrc") && host) {
+        char sysini[MAX_PATH * 2];
+        char *t = RcHostIni(g, NULL, sysini, &len);
+        sprintf(dest, "%s\\swrc\\GameData\\System\\System.ini", outdir);
+        if (t && WriteBytes(dest, t, len)) {
+            sprintf(line, "  and swrc\\GameData\\System\\System.ini over %s (for hosting)\r\n", sysini);
+            Append(readme, rsize, line);
+        }
+        free(t);
+    }
+    Append(readme, rsize, "\r\n");
+    Report(report, size, g, "copy saved.");
+    return 0;
+}
+
+int GameUndo(const Game *g, const char *ini, char *report, int size)
+{
+    char file[MAX_PATH * 2], backup[MAX_PATH * 2 + 16], was[16];
+    const char *id = g->def->id;
+    if (g->state == ST_MISSING) { Report(report, size, g, "not found."); return 1; }
+    Paths(g, file, backup);
+    if (g->def->kind == GK_BYTES) {
+        if (Exists(backup)) {
+            if (!CopyFile(backup, file, FALSE)) { Report(report, size, g, "can't put the backup back. Is the game running?"); return 1; }
+            DeleteFile(backup);
+        } else if (g->state == ST_PATCHED) {
+            unsigned char *buf;
+            long len;
+            if (!(buf = (unsigned char *)ReadText(file, &len))) { Report(report, size, g, "can't read the file."); return 1; }
+            if (!strcmp(id, "swrc")) {
+                static const char *n[] = { "%s.available.", "%s.master.", "%s.ms%d.", NULL };
+                int i;
+                for (i = 0; n[i]; i++) {
+                    char a[48], b[48];
+                    sprintf(a, "%sopnheat.net", n[i]);
+                    sprintf(b, "%sgamespy.com", n[i]);
+                    PatchReplace(buf, len, (unsigned char *)a, (unsigned char *)b, (long)strlen(a) + 1);
+                }
+            } else {
+                unsigned char from[sizeof UT3_FROM], to[sizeof UT3_FROM];
+                Ut3Names(from, to);
+                PatchReplace(buf, len, to, from, sizeof UT3_FROM);
+            }
+            if (!WriteBytes(file, buf, len)) { free(buf); Report(report, size, g, "can't write the file. Is the game running?"); return 1; }
+            free(buf);
+        } else { Report(report, size, g, "nothing to undo."); return 0; }
+        if (!strcmp(id, "swrc")) {
+            char sysini[MAX_PATH * 2];
+            Recall(ini, g, "advertise_was", was, sizeof was);
+            if (was[0]) {
+                sprintf(sysini, "%s\\GameData\\System\\System.ini", g->folder);
+                WritePrivateProfileString("IpDrv.MasterServerUplink", "AdvertiseServer", strcmp(was, "(none)") ? was : NULL, sysini);
+                Forget(ini, g, "advertise_was");
+            }
+        }
+    } else {
+        char *t;
+        long len;
+        int n = 0;
+        if (!(t = ReadText(file, &len))) { Report(report, size, g, "can't read its ini."); return 1; }
+        Recall(ini, g, "added_list", was, sizeof was);
+        if (was[0]) {
+            if (!strncmp(id, "ut200", 5)) n += IniRemove(&t, "IpDrv.MasterServerLink", "utmaster.opnheat.net");
+            else n += IniRemove(&t, UbSection(g), UB_ADDR);
+        }
+        Forget(ini, g, "added_list");
+        if (!strcmp(id, "ut99")) {
+            Recall(ini, g, "added_host", was, sizeof was);
+            if (was[0]) n += IniRemove(&t, "Engine.GameEngine", UB_ADDR);
+            Forget(ini, g, "added_host");
+            Recall(ini, g, "keepmaster_was", was, sizeof was);
+            if (was[0] && strcmp(was, "(none)")) { IniSet(&t, "UBrowser.UBrowserMainClientWindow", "bKeepMasterServer", was); n++; }
+            Forget(ini, g, "keepmaster_was");
+        }
+        if (n && !WriteBytes(file, t, (long)strlen(t))) { free(t); Report(report, size, g, "can't write its ini."); return 1; }
+        free(t);
+        if (!n) {
+            Report(report, size, g, g->state == ST_PATCHED ? "OpnHeat was in its list before this launcher changed anything: left as it is."
+                                                         : "nothing to undo.");
+            return 0;
+        }
+    }
+    Report(report, size, g, "put back as it was.");
+    return 0;
+}
