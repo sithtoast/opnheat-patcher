@@ -1,5 +1,6 @@
-# Builds opnheat.exe from this commit with Open Watcom, runs the self-test, and publishes the exe
-# with its SHA-256. A v* tag makes a release, so every download can be traced to its source.
+# Builds opnheat.exe from this commit with a pinned Open Watcom snapshot, checks a second clean
+# build is byte-identical, runs the self-test, and publishes the exe with its SHA-256. A v* tag
+# makes a release. Anyone with the same snapshot can rebuild a release and get the same bytes.
 name: Build
 
 on:
@@ -23,8 +24,15 @@ jobs:
       - uses: open-watcom/setup-watcom@v0
         with:
           version: "2.0"
+          tag: "2026-12-05-Build"      # pinned: a different snapshot can generate different code
       - name: Build
         run: ./build.sh
+      - name: Reproducible
+        run: |
+          cp dist/opnheat.exe first.exe
+          rm -rf build dist
+          ./build.sh
+          cmp first.exe dist/opnheat.exe && echo "Two clean builds are byte-identical."
       - name: Self-test
         run: ./test.sh
       - name: Checksum
@@ -42,4 +50,4 @@ jobs:
         run: >
           gh release create "$GITHUB_REF_NAME" dist/opnheat.exe dist/SHA256SUMS
           --title "OpnHeat Launcher $GITHUB_REF_NAME"
-          --notes "Built by GitHub Actions from this tag's commit, with the self-test passing. Check your download against SHA256SUMS."
+          --notes "Built by GitHub Actions from this tag's commit with Open Watcom 2.0 snapshot 2026-12-05-Build, with the self-test passing. Check your download against SHA256SUMS; building this tag with ./build.sh and that snapshot gives the same bytes."

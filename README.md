@@ -9,8 +9,8 @@ that GameSpy, Epic's old masters and OpenSpy are gone. It also opens the Join li
 - **It keeps a backup of everything it changes**, and Undo puts it back.
 - **It never downloads or ships game files.** It changes a few bytes or lines in your own copy, or,
   with "Save copies instead", writes the changed files to a folder for you to move over yourself.
-- **Every release is built by GitHub Actions from this source**, with its SHA-256 alongside, so
-  you can check your download matches.
+- **Every release is built by GitHub Actions from this source**, with its SHA-256 alongside, and
+  the build is reproducible: you can rebuild a release yourself and get the same bytes.
 
 Runs on Windows 95 and every later Windows. One small exe, no installer: `opnheat.exe`.
 
@@ -81,6 +81,20 @@ With [Open Watcom v2](https://github.com/open-watcom/open-watcom-v2):
 ```
 
 It imports only KERNEL32, USER32, GDI32 and ADVAPI32, all as Windows 95 had them.
+
+### Reproducing a release
+
+The build is reproducible: the same source and compiler give the same exe, byte for byte. The one
+thing a linker varies, the build time in the exe's header, is set to `SOURCE_DATE_EPOCH`, or 0 if
+it isn't set (CI leaves it unset). To check a release:
+
+1. Install the Open Watcom 2.0 snapshot named in the release notes (`2026-12-05-Build` from
+   [open-watcom-v2's releases](https://github.com/open-watcom/open-watcom-v2/releases); a different
+   snapshot can generate different code).
+2. Check out the release's tag and run `./build.sh`.
+3. Compare `sha256sum dist/opnheat.exe` with the release's `SHA256SUMS`.
+
+CI checks this on every build: it builds twice from clean and fails if the two exes differ.
 
 This repository is published from OpnHeat's main repository; issues and pull requests are welcome
 here.
