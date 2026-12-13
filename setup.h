@@ -1,4 +1,4 @@
-/* OpnHeat Launcher's "Patch games for OpnHeat" window (setup.c). */
+/* OpnHeat Patcher's "Patch games for OpnHeat" window (setup.c). */
 #ifndef SETUP_H
 #define SETUP_H
 

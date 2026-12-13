@@ -1,4 +1,4 @@
-# OpnHeat Launcher
+# OpnHeat Patcher
 
 Points classic online PC games at [OpnHeat](https://opnheat.net), a community master server, now
 that GameSpy, Epic's old masters and OpenSpy are gone. It also opens the Join links in

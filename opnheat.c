@@ -1,4 +1,4 @@
-/* OpnHeat Launcher, the public build (opnheat.exe): patches GameSpy-era games to use OpnHeat and
+/* OpnHeat Patcher, the public build (opnheat.exe): patches GameSpy-era games to use OpnHeat and
  * opens HEAT's heat:// Join links. Windows 95 and later; KERNEL32, USER32, GDI32 and ADVAPI32 only.
  *
  *   opnheat                                        set up heat:// links, open "Patch games for OpnHeat"
@@ -18,7 +18,7 @@
 #include "games.h"
 #include "setup.h"
 
-#define APPNAME "OpnHeat Launcher"
+#define APPNAME "OpnHeat Patcher"
 
 static char g_ini[MAX_PATH];
 
@@ -35,7 +35,7 @@ static int UndoOne(const char *id)
         if (games[i].state != ST_MISSING) failed |= GameUndo(&games[i], g_ini, report, sizeof report);
     }
     if (!any) {
-        MessageBox(NULL, "That isn't a game OpnHeat Launcher knows: swrc, ut3, ut2004, ut2003, ut99 or unreal.", APPNAME, MB_ICONWARNING);
+        MessageBox(NULL, "That isn't a game OpnHeat Patcher knows: swrc, ut3, ut2004, ut2003, ut99 or unreal.", APPNAME, MB_ICONWARNING);
         return 1;
     }
     if (!report[0]) strcpy(report, "That game wasn't found.");
@@ -78,7 +78,7 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     if (undo[0]) return UndoOne(undo);
     if (reg) {
         int ok = HeatRegister();
-        MessageBox(NULL, ok ? "HEAT's Join links now open OpnHeat Launcher." : "Couldn't set up HEAT's Join links.",
+        MessageBox(NULL, ok ? "HEAT's Join links now open OpnHeat Patcher." : "Couldn't set up HEAT's Join links.",
                    APPNAME, MB_OK | (ok ? MB_ICONINFORMATION : MB_ICONERROR));
         return ok ? 0 : 1;
     }

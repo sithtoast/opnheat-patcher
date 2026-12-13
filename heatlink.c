@@ -1,4 +1,4 @@
-/* heat:// links for OpnHeat Launcher (clean-room).
+/* heat:// links for OpnHeat Patcher (clean-room).
  *
  * HEAT's lobby (Kibitz) lists game servers from OpnHeat, HEAT's master server, and each has a Join
  * button: a heat:// link that the browser hands to this launcher, which finds the player's own copy
@@ -17,7 +17,7 @@
 #include <string.h>
 #include "heatlink.h"
 
-#define APPNAME "OpnHeat Launcher"
+#define APPNAME "OpnHeat Patcher"
 
 /* Republic Commando's ids: GOG's product id and Steam's app id. */
 #define RC_GOG   "Software\\GOG.com\\Games\\1421405135"
@@ -172,7 +172,7 @@ static void NotFound(const char *ini)
 {
     char msg[MAX_PATH + 300];
     sprintf(msg, "Star Wars: Republic Commando wasn't found.\n\n"
-                 "OpnHeat Launcher looks for the GOG and Steam versions. If yours is somewhere else, "
+                 "OpnHeat Patcher looks for the GOG and Steam versions. If yours is somewhere else, "
                  "use Patch games for OpnHeat's Set folder..., or add this to\n%s\n\n[swrc]\nfolder=C:\\path\\to\\Republic Commando", ini);
     Say(msg, MB_ICONWARNING);
 }
@@ -257,6 +257,6 @@ int HeatUrl(const char *url, const char *ini, int *setup)
     if (!stricmp(p, "setup")) { *setup = HEAT_SETUP; return 0; }
     if (!stricmp(p, "host/swrc")) { *setup = HEAT_SETUP_HOST_SWRC; return 0; }
 bad:
-    Say("That HEAT link isn't one this launcher knows. Try updating OpnHeat Launcher.", MB_ICONWARNING);
+    Say("That HEAT link isn't one this patcher knows. Try updating OpnHeat Patcher.", MB_ICONWARNING);
     return 1;
 }

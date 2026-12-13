@@ -1,4 +1,4 @@
-/* OpnHeat Launcher's "Patch games for OpnHeat" window (clean-room).
+/* OpnHeat Patcher's "Patch games for OpnHeat" window (clean-room).
  *
  * Lists every copy of the games games.c knows, found or not, with a checkbox each; spells out every
  * change the ticked ones would get before anything happens; then applies them, saves changed
@@ -12,7 +12,7 @@
 #include "games.h"
 #include "setup.h"
 
-#define APPNAME "OpnHeat Launcher"
+#define APPNAME "OpnHeat Patcher"
 #define TITLE   APPNAME " - Patch games for OpnHeat"
 
 enum { ID_GAME = 1000, ID_HOST = 1100, ID_FOLDER = 1200, ID_ADD = 1300, ID_INFO = 1400, ID_DETAILS,
@@ -211,7 +211,7 @@ static void Act(int what)
         s = strrchr(outdir, '\\');
         strcpy(s ? s + 1 : outdir, "OpnHeat copies");
         CreateDirectory(outdir, NULL);
-        strcpy(readme, "OpnHeat Launcher saved these changed files instead of changing your games.\r\n"
+        strcpy(readme, "OpnHeat Patcher saved these changed files instead of changing your games.\r\n"
                        "Each one replaces a file in your game's folder. Keep the originals somewhere safe.\r\n\r\n");
     }
     for (i = 0; i < rows; i++) {

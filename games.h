@@ -1,4 +1,4 @@
-/* Games OpnHeat Launcher can point at OpnHeat (games.c): finding them, saying exactly what it would
+/* Games OpnHeat Patcher can point at OpnHeat (games.c): finding them, saying exactly what it would
  * change, changing it with a backup, and undoing it. */
 #ifndef GAMES_H
 #define GAMES_H

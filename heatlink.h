@@ -1,4 +1,4 @@
-/* heat:// links for OpnHeat Launcher (heatlink.c). */
+/* heat:// links for OpnHeat Patcher (heatlink.c). */
 #ifndef HEATLINK_H
 #define HEATLINK_H
 

@@ -1,4 +1,4 @@
-/* Games OpnHeat Launcher can point at OpnHeat (clean-room).
+/* Games OpnHeat Patcher can point at OpnHeat (clean-room).
  *
  * Two kinds of change:
  *   - bytes: a server name inside one of the game's files is swapped for OpnHeat's, the same
@@ -600,7 +600,7 @@ const char *GameStateText(const Game *g)
     case ST_MISSING:  return "not found";
     case ST_ORIGINAL: return g->partial ? "set up for one OpnHeat master: Apply adds the other" : "not set up";
     case ST_PATCHED:  return g->hosting ? "set up for OpnHeat, hosting too" : "set up for OpnHeat";
-    default:          return "a version OpnHeat Launcher doesn't know: left alone";
+    default:          return "a version OpnHeat Patcher doesn't know: left alone";
     }
 }
 
@@ -614,7 +614,7 @@ void GameDescribe(const Game *g, int host, char *out, int size)
     out[0] = 0;
     sprintf(line, "%s\r\n", g->def->title);
     Append(out, size, line);
-    if (g->state == ST_UNKNOWN) { Append(out, size, "  Left alone: its file isn't a version this launcher knows.\r\n"); return; }
+    if (g->state == ST_UNKNOWN) { Append(out, size, "  Left alone: its file isn't a version this patcher knows.\r\n"); return; }
     if (g->state == ST_PATCHED && !(host && !g->hosting)) { Append(out, size, "  Already set up. Nothing to do.\r\n"); return; }
     if (!strcmp(id, "swrc")) {
         if (g->state != ST_PATCHED) {
@@ -755,7 +755,7 @@ static int Build(const Game *g, int host, const char *ini, char **out, long *out
             }
         } else if (st != ST_PATCHED) {
             free(t);
-            Report(report, size, g, "not a version this launcher knows. Nothing changed.");
+            Report(report, size, g, "not a version this patcher knows. Nothing changed.");
             return 1;
         }
         *out = t;
@@ -962,7 +962,7 @@ int GameUndo(const Game *g, const char *ini, char *report, int size)
         if (n && !WriteBytes(file, t, (long)strlen(t))) { free(t); Report(report, size, g, "can't write its ini."); return 1; }
         free(t);
         if (!n) {
-            Report(report, size, g, g->state == ST_PATCHED ? "OpnHeat was in its list before this launcher changed anything: left as it is."
+            Report(report, size, g, g->state == ST_PATCHED ? "OpnHeat was in its list before this patcher changed anything: left as it is."
                                                          : "nothing to undo.");
             return 0;
         }

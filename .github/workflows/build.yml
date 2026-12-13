@@ -49,5 +49,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: >
           gh release create "$GITHUB_REF_NAME" dist/opnheat.exe dist/SHA256SUMS
-          --title "OpnHeat Launcher $GITHUB_REF_NAME"
+          --title "OpnHeat Patcher $GITHUB_REF_NAME"
           --notes "Built by GitHub Actions from this tag's commit with Open Watcom 2.0 snapshot 2026-12-05-Build, with the self-test passing. Check your download against SHA256SUMS; building this tag with ./build.sh and that snapshot gives the same bytes."
