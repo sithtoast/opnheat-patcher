@@ -101,6 +101,110 @@ static void games_tests(void)
     free(t);
 }
 
+/* Write text to dir\rel, making the folder. */
+static void put(const char *dir, const char *rel, const char *text)
+{
+    char p[MAX_PATH * 2], sub[MAX_PATH * 2];
+    FILE *f;
+    sprintf(sub, "%s\\System", dir);
+    CreateDirectory(dir, NULL);
+    CreateDirectory(sub, NULL);
+    sprintf(p, "%s\\%s", dir, rel);
+    f = fopen(p, "wb");
+    if (f) { fputs(text, f); fclose(f); }
+}
+
+static char *get(const char *dir, const char *rel)
+{
+    char p[MAX_PATH * 2];
+    static char buf[8192];
+    FILE *f;
+    size_t n = 0;
+    sprintf(p, "%s\\%s", dir, rel);
+    buf[0] = 0;
+    if ((f = fopen(p, "rb")) != NULL) { n = fread(buf, 1, sizeof buf - 1, f); fclose(f); }
+    buf[n] = 0;
+    return buf;
+}
+
+/* This copy of game id, as the launcher sees it, from opnheat.ini's folder key. */
+static Game *row(const char *ini, const char *id, const char *dir)
+{
+    static Game rows[MAX_ROWS];
+    int i, n;
+    WritePrivateProfileString(id, "folder", dir, ini);
+    n = GamesFind(rows, MAX_ROWS, ini);
+    for (i = 0; i < n; i++)
+        if (!strcmp(rows[i].def->id, id) && !stricmp(rows[i].folder, dir)) return &rows[i];
+    return NULL;
+}
+
+static int count(const char *text, const char *needle)
+{
+    int n = 0;
+    const char *p = text;
+    while ((p = strstr(p, needle)) != NULL) { n++; p++; }
+    return n;
+}
+
+/* Apply and Undo on real files: both OpnHeat masters added, a copy set up with only the first
+ * gets the second, and Undo takes away only what the launcher added. */
+static void apply_tests(void)
+{
+    char tmp[MAX_PATH], dir[MAX_PATH * 2], ini[MAX_PATH * 2], report[2048], *t;
+    Game *g;
+    GetTempPath(sizeof tmp, tmp);
+    sprintf(ini, "%sopnheat-test.ini", tmp);
+    DeleteFile(ini);
+
+    /* UT2004, fresh: both masters after the ones there; Undo leaves the others. */
+    sprintf(dir, "%sopnheat-test-ut2004", tmp);
+    put(dir, "System\\UT2004.ini", "[IpDrv.MasterServerLink]\r\nMasterServerList=(Address=\"ut2004master.333networks.com\",Port=28902)\r\nLANPort=11777\r\n");
+    g = row(ini, "ut2004", dir);
+    check(g && g->state == ST_ORIGINAL && !g->partial, "ue2 apply: found, not set up");
+    report[0] = 0;
+    check(g && GameApply(g, 0, ini, report, sizeof report) == 0, "ue2 apply: applied");
+    t = get(dir, "System\\UT2004.ini");
+    check(strstr(t, "333networks.com\",Port=28902)\r\nMasterServerList=(Address=\"utmaster.opnheat.net\",Port=28902)\r\n"
+                    "MasterServerList=(Address=\"utmaster2.opnheat.net\",Port=28902)\r\nLANPort") != NULL, "ue2 apply: both masters, in order");
+    g = row(ini, "ut2004", dir);
+    check(g && g->state == ST_PATCHED, "ue2 apply: set up");
+    check(g && GameUndo(g, ini, report, sizeof report) == 0 && !strstr(get(dir, "System\\UT2004.ini"), "opnheat") &&
+          strstr(get(dir, "System\\UT2004.ini"), "333networks"), "ue2 undo: ours gone, theirs kept");
+
+    /* UT2004 with only the first master (an older launcher's, or the player's own: nothing on
+     * record here, so Undo must leave it). */
+    put(dir, "System\\UT2004.ini", "[IpDrv.MasterServerLink]\r\nMasterServerList=(Address=\"utmaster.opnheat.net\",Port=28902)\r\n");
+    g = row(ini, "ut2004", dir);
+    check(g && g->state == ST_ORIGINAL && g->partial && !strncmp(GameStateText(g), "set up for one", 14), "ue2 partial: seen as half done");
+    check(g && GameApply(g, 0, ini, report, sizeof report) == 0, "ue2 partial: applied");
+    t = get(dir, "System\\UT2004.ini");
+    check(count(t, "utmaster.opnheat.net") == 1 && count(t, "utmaster2.opnheat.net") == 1, "ue2 partial: second added once");
+    check((g = row(ini, "ut2004", dir)) != NULL && GameUndo(g, ini, report, sizeof report) == 0, "ue2 partial: undo");
+    t = get(dir, "System\\UT2004.ini");
+    check(count(t, "utmaster.opnheat.net") == 1 && !strstr(t, "utmaster2"), "ue2 partial: undo removes only the line it added");
+
+    /* UT99 (436-style): two factories at the next free indexes, two uplinks when hosting. */
+    sprintf(dir, "%sopnheat-test-ut99", tmp);
+    put(dir, "System\\UnrealTournament.ini",
+        "[UBrowserAll]\r\nListFactories[0]=UBrowser.UBrowserGSpyFact,MasterServerAddress=master.333networks.com,MasterServerTCPPort=28900,GameName=ut\r\n"
+        "[Engine.GameEngine]\r\nServerActors=IpDrv.UdpBeacon\r\n");
+    g = row(ini, "ut99", dir);
+    check(g && g->state == ST_ORIGINAL, "ut99 apply: found");
+    check(g && GameApply(g, 1, ini, report, sizeof report) == 0, "ut99 apply: applied, hosting");
+    t = get(dir, "System\\UnrealTournament.ini");
+    check(strstr(t, "ListFactories[1]=UBrowser.UBrowserGSpyFact,MasterServerAddress=master.opnheat.net,") &&
+          strstr(t, "ListFactories[2]=UBrowser.UBrowserGSpyFact,MasterServerAddress=master2.opnheat.net,"), "ut99 apply: factories 1 and 2");
+    check(count(t, "UdpServerUplink MasterServerAddress=master.opnheat.net") == 1 &&
+          count(t, "UdpServerUplink MasterServerAddress=master2.opnheat.net") == 1, "ut99 apply: both uplinks");
+    g = row(ini, "ut99", dir);
+    check(g && g->state == ST_PATCHED && g->hosting, "ut99 apply: set up, hosting");
+    check(g && GameUndo(g, ini, report, sizeof report) == 0 && !strstr(get(dir, "System\\UnrealTournament.ini"), "opnheat") &&
+          strstr(get(dir, "System\\UnrealTournament.ini"), "333networks"), "ut99 undo: ours gone, theirs kept");
+
+    DeleteFile(ini);
+}
+
 int main(int argc, char **argv)
 {
     char out[256];
@@ -164,6 +268,7 @@ int main(int argc, char **argv)
     }
 
     games_tests();
+    apply_tests();
     printf(failed ? "%d FAILED\n" : "heatlink: all passed\n", failed);
     return failed ? 1 : 0;
 }

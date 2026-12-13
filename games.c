@@ -24,11 +24,21 @@
 #define UT3_FROM "u3.epicgames.com"
 #define UT3_TO   "u3.opnheat.net"
 #define UT3_COPIES 5
-#define UE2_LINE "MasterServerList=(Address=\"utmaster.opnheat.net\",Port=28902)"
+/* OpnHeat runs two masters (UTMASTER.md, "Second master"); these games list both, so either keeps
+ * them going if the other is down. Their names, with these addresses as markers, are what Inspect
+ * and Undo look for: neither of a pair is part of the other. */
+#define UE2_ADDR  "utmaster.opnheat.net"
+#define UE2_ADDR2 "utmaster2.opnheat.net"
+#define UE2_LINE  "MasterServerList=(Address=\"utmaster.opnheat.net\",Port=28902)"
+#define UE2_LINE2 "MasterServerList=(Address=\"utmaster2.opnheat.net\",Port=28902)"
 #define UB_ADDR  "master.opnheat.net"
-#define UT99_FACT "UBrowser.UBrowserGSpyFact,MasterServerAddress=master.opnheat.net,MasterServerTCPPort=28900,GameName=ut"
-#define UNR_FACT  "UBrowser.UBrowserGSpyFact,MasterServerAddress=master.opnheat.net,MasterServerTCPPort=28900,GameName=unreal"
-#define UT99_UPLINK "ServerActors=IpServer.UdpServerUplink MasterServerAddress=master.opnheat.net MasterServerPort=27900"
+#define UB_ADDR2 "master2.opnheat.net"
+#define UT99_FACT  "UBrowser.UBrowserGSpyFact,MasterServerAddress=master.opnheat.net,MasterServerTCPPort=28900,GameName=ut"
+#define UT99_FACT2 "UBrowser.UBrowserGSpyFact,MasterServerAddress=master2.opnheat.net,MasterServerTCPPort=28900,GameName=ut"
+#define UNR_FACT   "UBrowser.UBrowserGSpyFact,MasterServerAddress=master.opnheat.net,MasterServerTCPPort=28900,GameName=unreal"
+#define UNR_FACT2  "UBrowser.UBrowserGSpyFact,MasterServerAddress=master2.opnheat.net,MasterServerTCPPort=28900,GameName=unreal"
+#define UT99_UPLINK  "ServerActors=IpServer.UdpServerUplink MasterServerAddress=master.opnheat.net MasterServerPort=27900"
+#define UT99_UPLINK2 "ServerActors=IpServer.UdpServerUplink MasterServerAddress=master2.opnheat.net MasterServerPort=27900"
 
 const GameDef gameDefs[GAME_COUNT] = {
     { "swrc",   "Star Wars: Republic Commando", GK_BYTES, "GameData\\System\\GameSpyMgr.dll", "Republic Commando", "6000",  NULL,
@@ -566,12 +576,16 @@ static void Inspect(Game *g)
             g->variant = 469;
         if (!strcmp(g->def->id, "unreal") && Section(t, "UBrowserServerListWindow UBrowserAll", &s, &e))
             g->variant = 227;
-        if (!strncmp(g->def->id, "ut200", 5))
-            g->state = IniHas(t, "IpDrv.MasterServerLink", "utmaster.opnheat.net") ? ST_PATCHED : ST_ORIGINAL;
-        else
-            g->state = IniHas(t, UbSection(g), UB_ADDR) ? ST_PATCHED : ST_ORIGINAL;
+        {
+            const char *sec = !strncmp(g->def->id, "ut200", 5) ? "IpDrv.MasterServerLink" : UbSection(g);
+            const char *a1 = !strncmp(g->def->id, "ut200", 5) ? UE2_ADDR : UB_ADDR;
+            const char *a2 = !strncmp(g->def->id, "ut200", 5) ? UE2_ADDR2 : UB_ADDR2;
+            int has1 = IniHas(t, sec, a1), has2 = IniHas(t, sec, a2);
+            g->state = has1 && has2 ? ST_PATCHED : ST_ORIGINAL;
+            g->partial = has1 != has2;
+        }
         if (!strcmp(g->def->id, "ut99")) {
-            g->hosting = IniHas(t, "Engine.GameEngine", UB_ADDR);
+            g->hosting = IniHas(t, "Engine.GameEngine", UB_ADDR) && IniHas(t, "Engine.GameEngine", UB_ADDR2);
             if (g->state == ST_PATCHED && g->variant == 469 &&
                 (!IniGet(t, "UBrowser.UBrowserMainClientWindow", "bKeepMasterServer", v, sizeof v) || stricmp(v, "True")))
                 g->state = ST_ORIGINAL;          /* 469 would replace the list at the next start */
@@ -584,7 +598,7 @@ const char *GameStateText(const Game *g)
 {
     switch (g->state) {
     case ST_MISSING:  return "not found";
-    case ST_ORIGINAL: return "not set up";
+    case ST_ORIGINAL: return g->partial ? "set up for one OpnHeat master: Apply adds the other" : "not set up";
     case ST_PATCHED:  return g->hosting ? "set up for OpnHeat, hosting too" : "set up for OpnHeat";
     default:          return "a version OpnHeat Launcher doesn't know: left alone";
     }
@@ -620,37 +634,42 @@ void GameDescribe(const Game *g, int host, char *out, int size)
             "  Copy Binaries\\UT3.exe to UT3.exe.heat-backup (about 28 MB)\r\n"
             "  In UT3.exe, change 5 copies of one server name (55 bytes):\r\n"
             "    u3.epicgames.com -> u3.opnheat.net\r\n"
-            "  Signing in then uses OpnHeat. You need an OpnHeat login: ask in HEAT's lobby.\r\n"
-            "  Servers start with -login=<name> -password=<key>.\r\n");
+            "  Signing in then uses OpnHeat: any name, and the password opnheat.\r\n"
+            "  Servers start with -login=<name> -password=opnheat (the name is what the list shows);\r\n"
+            "  on a PC with WSL, Hyper-V or a VPN, add -multihome=<the PC's LAN address>.\r\n");
     } else if (!strncmp(id, "ut200", 5)) {
         sprintf(line,
             "  Copy %s to %s.heat-backup (once)\r\n"
-            "  In it, [IpDrv.MasterServerLink], add after the masters already listed:\r\n"
+            "  In it, [IpDrv.MasterServerLink], add after the masters already listed (any not there yet):\r\n"
             "    %s\r\n"
-            "  Masters already there stay. Servers from this copy announce to it too.\r\n",
-            g->def->file, strrchr(g->def->file, '\\') + 1, UE2_LINE);
+            "    %s\r\n"
+            "  Masters already there stay. Servers from this copy announce to them too.\r\n",
+            g->def->file, strrchr(g->def->file, '\\') + 1, UE2_LINE, UE2_LINE2);
         Append(out, size, line);
     } else if (!strcmp(id, "ut99")) {
         sprintf(line,
             "  Copy System\\UnrealTournament.ini to UnrealTournament.ini.heat-backup (once)\r\n"
-            "  In it, [UBrowserAll], add after the masters already listed:\r\n"
-            "    ListFactories[n]=%s\r\n", UT99_FACT);
+            "  In it, [UBrowserAll], add after the masters already listed (any not there yet):\r\n"
+            "    ListFactories[n]=%s\r\n"
+            "    ListFactories[n+1]=%s\r\n", UT99_FACT, UT99_FACT2);
         if (g->state != ST_PATCHED || g->variant == 469) Append(out, size, line);
         if (g->variant == 469)
             Append(out, size, "  OldUnreal's patch (469) replaces this list from its own online list at every start,\r\n"
                               "  so also set bKeepMasterServer=True in [UBrowser.UBrowserMainClientWindow].\r\n"
                               "  OldUnreal's later changes to its list then won't reach this copy.\r\n");
         if (host && !g->hosting) {
-            sprintf(line, "  In [Engine.GameEngine], add:\r\n    %s\r\n", UT99_UPLINK);
+            sprintf(line, "  In [Engine.GameEngine], add (any not there yet):\r\n    %s\r\n    %s\r\n", UT99_UPLINK, UT99_UPLINK2);
             Append(out, size, line);
         }
     } else {
         if (g->variant == 227)
             sprintf(line, "  Copy System\\Unreal.ini to Unreal.ini.heat-backup (once)\r\n"
-                          "  In it, [UBrowserServerListWindow UBrowserAll], add:\r\n    ListFactories=%s\r\n", UNR_FACT);
+                          "  In it, [UBrowserServerListWindow UBrowserAll], add (any not there yet):\r\n"
+                          "    ListFactories=%s\r\n    ListFactories=%s\r\n", UNR_FACT, UNR_FACT2);
         else
             sprintf(line, "  Copy System\\Unreal.ini to Unreal.ini.heat-backup (once)\r\n"
-                          "  In it, [UBrowserAll], add after the masters already listed:\r\n    ListFactories[n]=%s\r\n", UNR_FACT);
+                          "  In it, [UBrowserAll], add after the masters already listed (any not there yet):\r\n"
+                          "    ListFactories[n]=%s\r\n    ListFactories[n+1]=%s\r\n", UNR_FACT, UNR_FACT2);
         Append(out, size, line);
     }
 }
@@ -692,11 +711,31 @@ static void Forget(const char *ini, const Game *g, const char *key)
 /* The game's file as it should be: bytes patched, or the ini with our lines. ini (opnheat.ini)
  * gets the values Undo will put back; NULL when only saving copies. *added says which lines were
  * added (ADDED_LIST, ADDED_HOST), so Undo removes only those, never ones the player had. */
-#define ADDED_LIST 1
-#define ADDED_HOST 2
+#define ADDED_LIST  1
+#define ADDED_HOST  2
+#define ADDED_LIST2 4  /* the second master's line(s) */
+#define ADDED_HOST2 8
+
+/* Add a UBrowser factory line for fact to sec unless addr is already there: numbered at the first
+ * free index, or unnumbered for Unreal 227. */
+static int AddFactory(char **t, const Game *g, const char *addr, const char *fact, int flag, int *added)
+{
+    char line[512];
+    const char *sec = UbSection(g);
+    if (IniHas(*t, sec, addr)) return 1;
+    if (g->variant == 227) {
+        sprintf(line, "ListFactories=%s", fact);
+    } else {
+        int n = IniNextIndex(*t, sec, "ListFactories");
+        if (n < 0) return 0;
+        sprintf(line, "ListFactories[%d]=%s", n, fact);
+    }
+    *added |= flag;
+    return IniInsert(t, sec, "ListFactories", line);
+}
 static int Build(const Game *g, int host, const char *ini, char **out, long *outLen, int *added, char *report, int size)
 {
-    char file[MAX_PATH * 2], backup[MAX_PATH * 2 + 16], line[512], v[16];
+    char file[MAX_PATH * 2], backup[MAX_PATH * 2 + 16], v[16];
     char *t;
     long len;
     int ok = 1;
@@ -724,17 +763,17 @@ static int Build(const Game *g, int host, const char *ini, char **out, long *out
         return 0;
     }
     if (!strncmp(g->def->id, "ut200", 5)) {
-        if (!IniHas(t, "IpDrv.MasterServerLink", "utmaster.opnheat.net")) {
+        if (!IniHas(t, "IpDrv.MasterServerLink", UE2_ADDR)) {
             ok = IniInsert(&t, "IpDrv.MasterServerLink", "MasterServerList", UE2_LINE);
             *added |= ADDED_LIST;
         }
-    } else if (!strcmp(g->def->id, "ut99")) {
-        if (!IniHas(t, "UBrowserAll", UB_ADDR)) {
-            int n = IniNextIndex(t, "UBrowserAll", "ListFactories");
-            sprintf(line, "ListFactories[%d]=%s", n, UT99_FACT);
-            ok = n >= 0 && IniInsert(&t, "UBrowserAll", "ListFactories", line);
-            *added |= ADDED_LIST;
+        if (ok && !IniHas(t, "IpDrv.MasterServerLink", UE2_ADDR2)) {
+            ok = IniInsert(&t, "IpDrv.MasterServerLink", "MasterServerList", UE2_LINE2);
+            *added |= ADDED_LIST2;
         }
+    } else if (!strcmp(g->def->id, "ut99")) {
+        ok = AddFactory(&t, g, UB_ADDR, UT99_FACT, ADDED_LIST, added) &&
+             AddFactory(&t, g, UB_ADDR2, UT99_FACT2, ADDED_LIST2, added);
         if (ok && g->variant == 469) {
             IniGet(t, "UBrowser.UBrowserMainClientWindow", "bKeepMasterServer", v, sizeof v);
             if (ini) Remember(ini, g, "keepmaster_was", v);
@@ -744,19 +783,13 @@ static int Build(const Game *g, int host, const char *ini, char **out, long *out
             ok = IniInsert(&t, "Engine.GameEngine", "ServerActors", UT99_UPLINK);
             *added |= ADDED_HOST;
         }
-    } else {
-        const char *sec = UbSection(g);
-        if (!IniHas(t, sec, UB_ADDR)) {
-            if (g->variant == 227) {
-                sprintf(line, "ListFactories=%s", UNR_FACT);
-            } else {
-                int n = IniNextIndex(t, sec, "ListFactories");
-                sprintf(line, "ListFactories[%d]=%s", n < 0 ? 0 : n, UNR_FACT);
-                ok = n >= 0;
-            }
-            ok = ok && IniInsert(&t, sec, "ListFactories", line);
-            *added |= ADDED_LIST;
+        if (ok && host && !IniHas(t, "Engine.GameEngine", UB_ADDR2)) {
+            ok = IniInsert(&t, "Engine.GameEngine", "ServerActors", UT99_UPLINK2);
+            *added |= ADDED_HOST2;
         }
+    } else {
+        ok = AddFactory(&t, g, UB_ADDR, UNR_FACT, ADDED_LIST, added) &&
+             AddFactory(&t, g, UB_ADDR2, UNR_FACT2, ADDED_LIST2, added);
     }
     if (!ok) { free(t); Report(report, size, g, "its ini isn't laid out as expected. Nothing changed."); return 1; }
     *out = t;
@@ -800,8 +833,10 @@ int GameApply(const Game *g, int host, const char *ini, char *report, int size)
         return 1;
     }
     free(buf);
-    if (added & ADDED_LIST) Remember(ini, g, "added_list", "1");
-    if (added & ADDED_HOST) Remember(ini, g, "added_host", "1");
+    if (added & ADDED_LIST)  Remember(ini, g, "added_list", "1");
+    if (added & ADDED_HOST)  Remember(ini, g, "added_host", "1");
+    if (added & ADDED_LIST2) Remember(ini, g, "added_list2", "1");
+    if (added & ADDED_HOST2) Remember(ini, g, "added_host2", "1");
     if (!strcmp(g->def->id, "swrc") && host && !g->hosting) {
         char sysini[MAX_PATH * 2];
         char *t = RcHostIni(g, ini, sysini, &len);
@@ -903,14 +938,23 @@ int GameUndo(const Game *g, const char *ini, char *report, int size)
         if (!(t = ReadText(file, &len))) { Report(report, size, g, "can't read its ini."); return 1; }
         Recall(ini, g, "added_list", was, sizeof was);
         if (was[0]) {
-            if (!strncmp(id, "ut200", 5)) n += IniRemove(&t, "IpDrv.MasterServerLink", "utmaster.opnheat.net");
+            if (!strncmp(id, "ut200", 5)) n += IniRemove(&t, "IpDrv.MasterServerLink", UE2_ADDR);
             else n += IniRemove(&t, UbSection(g), UB_ADDR);
         }
         Forget(ini, g, "added_list");
+        Recall(ini, g, "added_list2", was, sizeof was);
+        if (was[0]) {
+            if (!strncmp(id, "ut200", 5)) n += IniRemove(&t, "IpDrv.MasterServerLink", UE2_ADDR2);
+            else n += IniRemove(&t, UbSection(g), UB_ADDR2);
+        }
+        Forget(ini, g, "added_list2");
         if (!strcmp(id, "ut99")) {
             Recall(ini, g, "added_host", was, sizeof was);
             if (was[0]) n += IniRemove(&t, "Engine.GameEngine", UB_ADDR);
             Forget(ini, g, "added_host");
+            Recall(ini, g, "added_host2", was, sizeof was);
+            if (was[0]) n += IniRemove(&t, "Engine.GameEngine", UB_ADDR2);
+            Forget(ini, g, "added_host2");
             Recall(ini, g, "keepmaster_was", was, sizeof was);
             if (was[0] && strcmp(was, "(none)")) { IniSet(&t, "UBrowser.UBrowserMainClientWindow", "bKeepMasterServer", was); n++; }
             Forget(ini, g, "keepmaster_was");

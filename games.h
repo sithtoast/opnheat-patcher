@@ -27,6 +27,7 @@ typedef struct {
     int state;
     int hosting;            /* the host part is already done */
     int variant;            /* ut99: 469 (rewrites its master list); unreal: 227 */
+    int partial;            /* ini games: OpnHeat's first master is there, its second isn't yet */
 } Game;
 
 extern const GameDef gameDefs[];
