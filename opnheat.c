@@ -6,7 +6,9 @@
  *   opnheat /url:"heat://join/swrc/1.2.3.4:7777"   join a Republic Commando server
  *   opnheat /url:"heat://setup"                    open the window (heat://host/swrc: RC's hosting ticked)
  *   opnheat /undo:<id>   (or /unhost:swrc)          undo every copy of one game: swrc, ut3, ut2004,
- *                                                  ut2003, ut99, unreal
+ *                                                  ut2003, ut99, unreal, thugpro
+ *   opnheat /thughosts:add (or :remove)            THUG Pro's hosts lines; the patcher runs itself
+ *                                                  so, as administrator, from Apply and Undo
  *   opnheat /register                              set up heat:// links and say so
  *
  * Settings live in opnheat.ini beside the exe. See README.md for every change it can make.
@@ -35,7 +37,7 @@ static int UndoOne(const char *id)
         if (games[i].state != ST_MISSING) failed |= GameUndo(&games[i], g_ini, report, sizeof report);
     }
     if (!any) {
-        MessageBox(NULL, "That isn't a game OpnHeat Patcher knows: swrc, ut3, ut2004, ut2003, ut99 or unreal.", APPNAME, MB_ICONWARNING);
+        MessageBox(NULL, "That isn't a game OpnHeat Patcher knows: swrc, ut3, ut2004, ut2003, ut99, unreal or thugpro.", APPNAME, MB_ICONWARNING);
         return 1;
     }
     if (!report[0]) strcpy(report, "That game wasn't found.");
@@ -45,11 +47,11 @@ static int UndoOne(const char *id)
 
 int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
 {
-    char url[256], undo[16], arg[256];
+    char url[256], undo[16], arg[256], hosts[16];
     const char *p = cmd;
     char *slash;
     int setup = 0, reg = 0, explicitSetup = 0;
-    url[0] = undo[0] = 0;
+    url[0] = undo[0] = hosts[0] = 0;
     (void)inst; (void)prev; (void)show;
     GetModuleFileName(NULL, g_ini, sizeof g_ini);
     slash = strrchr(g_ini, '\\');
@@ -69,7 +71,9 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         else if (!stricmp(arg + 1, "register")) reg = 1;
         else if (!stricmp(arg + 1, "unhost:swrc")) strcpy(undo, "swrc");
         else if (!strnicmp(arg + 1, "undo:", 5)) { strncpy(undo, arg + 6, sizeof undo - 1); undo[sizeof undo - 1] = 0; }
+        else if (!strnicmp(arg + 1, "thughosts:", 10)) { strncpy(hosts, arg + 11, sizeof hosts - 1); hosts[sizeof hosts - 1] = 0; }
     }
+    if (hosts[0]) return GamesHostsCommand(hosts);  /* run as administrator by Apply or Undo */
     if (url[0]) {                                  /* a heat:// link: a Join starts the game */
         int r = HeatUrl(url, g_ini, &setup);
         if (!setup) return r;

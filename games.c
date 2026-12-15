@@ -7,14 +7,22 @@
  *     u3.opnheat.net). A file that isn't exactly the version we know is left alone.
  *   - ini: OpnHeat's master is added to the game's list of masters, after the ones already there,
  *     after copying the ini to <name>.heat-backup once. Undo removes only our lines.
+ *   - hosts (THUG Pro): its updater puts its files back at every start, so instead lines in the
+ *     hosts file send OpenSpy's names to OpnHeat's THUG Pro master, between two marker lines that
+ *     the site's scripts (thugpro-hosts.ps1 and .sh) use too. Undo removes the block. Windows NT
+ *     needs administrator rights for it: the patcher runs itself with /thughosts:add or :remove
+ *     through ShellExecuteEx's "runas", and Windows asks the player first.
  * README.md lists every change, game by game.
  *
  * Games are found from opnheat.ini's [<id>] folder=, folder2= ... (folders the player set win), or
  * else GOG's records, Steam's libraries and the retail installer's record, every copy found. Undo's
  * records are kept per copy, in a section named "<id> <folder>". Windows 95-era functions only (KERNEL32, USER32,
- * ADVAPI32), like the rest of the launcher.
+ * ADVAPI32), like the rest of the launcher; SHELL32's ShellExecuteEx and WSOCK32's gethostbyname
+ * are loaded when needed (LoadLibrary), so they're no import of the exe.
  */
 #include <windows.h>
+#include <winsock.h>
+#include <shellapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,7 +60,20 @@ const GameDef gameDefs[GAME_COUNT] = {
       "Software\\Unreal Technology\\Installed Apps\\UnrealTournament", "Also announce servers from this copy" },
     { "unreal", "Unreal / Unreal Gold",         GK_INI,   "System\\Unreal.ini",              "Unreal Gold",       "13250",
       "Software\\Unreal Technology\\Installed Apps\\Unreal Gold", NULL },
+    { "thugpro", "THUG Pro",                    GK_HOSTS, "THUGPro.exe",                     NULL,                NULL,    NULL, NULL,
+      "THUG Pro" },
 };
+
+/* THUG Pro's master: the one OpnHeat master with its lobby rooms and NAT negotiation. Looked up
+ * as natneg1.opnheat.net when the patcher runs; this if that fails. The site's page and scripts
+ * use the same (master/web/games.go). */
+#define THUG_MASTER  "192.211.55.181"
+#define THUG_LOOKUP  "natneg1.opnheat.net"
+#define HOSTS_BEGIN  "# >>> OpnHeat THUG Pro"
+#define HOSTS_END    "# <<< OpnHeat THUG Pro"
+#define HOSTS_BEGIN_LINE HOSTS_BEGIN " (OpnHeat Patcher's Undo takes this out)"
+static void HostsPath(char *out);
+static const char *ThugIp(void);
 
 /* ------------------------------------------------------------ small helpers */
 
@@ -496,6 +517,14 @@ int GamesFind(Game *out, int max, const char *ini)
             if (d->gogName && FindGog(d->gogName, folder, sizeof folder)) n = AddCopy(out, n, max, d, folder, "GOG", 0);
             if (d->steamApp && FindSteam(d->steamApp, folder, sizeof folder)) n = AddCopy(out, n, max, d, folder, "Steam", 0);
             if (d->retailKey && RegStr(HKEY_LOCAL_MACHINE, d->retailKey, "Folder", folder, sizeof folder)) n = AddCopy(out, n, max, d, folder, "retail", 0);
+            if (d->localDir) {
+                char base[MAX_PATH];
+                DWORD got = GetEnvironmentVariable("LOCALAPPDATA", base, sizeof base);
+                if (got && got < sizeof base && strlen(base) + strlen(d->localDir) + 2 < sizeof folder) {
+                    sprintf(folder, "%s\\%s", base, d->localDir);
+                    n = AddCopy(out, n, max, d, folder, "AppData", 0);
+                }
+            }
         }
         if (n == first && n < max) {             /* not found: one row to say so */
             memset(&out[n], 0, sizeof out[n]);
@@ -547,11 +576,15 @@ static const char *UbSection(const Game *g)
     return g->variant == 227 ? "UBrowserServerListWindow UBrowserAll" : "UBrowserAll";
 }
 
+static int HostsState(Game *g);
+
 static void Inspect(Game *g)
 {
     char file[MAX_PATH * 2], backup[MAX_PATH * 2 + 16];
     Paths(g, file, backup);
-    if (g->def->kind == GK_BYTES) {
+    if (g->def->kind == GK_HOSTS) {
+        g->state = HostsState(g);
+    } else if (g->def->kind == GK_BYTES) {
         HANDLE f = CreateFile(file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
         DWORD size, got;
         unsigned char *buf;
@@ -598,7 +631,8 @@ const char *GameStateText(const Game *g)
 {
     switch (g->state) {
     case ST_MISSING:  return "not found";
-    case ST_ORIGINAL: return g->partial ? "set up for one OpnHeat master: Apply adds the other" : "not set up";
+    case ST_ORIGINAL: return !g->partial ? "not set up" : g->def->kind == GK_HOSTS ? "set up for an old OpnHeat address: Apply updates it"
+                                                                                      : "set up for one OpnHeat master: Apply adds the other";
     case ST_PATCHED:  return g->hosting ? "set up for OpnHeat, hosting too" : "set up for OpnHeat";
     default:          return "a version OpnHeat Patcher doesn't know: left alone";
     }
@@ -616,6 +650,27 @@ void GameDescribe(const Game *g, int host, char *out, int size)
     Append(out, size, line);
     if (g->state == ST_UNKNOWN) { Append(out, size, "  Left alone: its file isn't a version this patcher knows.\r\n"); return; }
     if (g->state == ST_PATCHED && !(host && !g->hosting)) { Append(out, size, "  Already set up. Nothing to do.\r\n"); return; }
+    if (g->def->kind == GK_HOSTS) {
+        char path[MAX_PATH + 32], name[48];
+        int i;
+        HostsPath(path);
+        sprintf(line, "  In the hosts file (%s), %sadd these 52 lines,\r\n"
+                      "  sending OpenSpy's names to OpnHeat's THUG Pro master:\r\n",
+                path, g->partial ? "replace OpnHeat's old lines: " : "");
+        Append(out, size, line);
+        sprintf(line, "    %s\r\n", HOSTS_BEGIN_LINE);
+        Append(out, size, line);
+        for (i = 0; i < THUG_NAMES; i++) {
+            ThugName(i, name);
+            sprintf(line, "    %s %s\r\n", ThugIp(), name);
+            Append(out, size, line);
+        }
+        sprintf(line, "    %s\r\n", HOSTS_END);
+        Append(out, size, line);
+        Append(out, size, "  The hosts file is copied to hosts.heat-backup first (once). Nothing in THUG Pro's\r\n"
+                          "  folder changes. Windows asks for administrator rights for this step.\r\n");
+        return;
+    }
     if (!strcmp(id, "swrc")) {
         if (g->state != ST_PATCHED) {
             Append(out, size,
@@ -706,6 +761,203 @@ static void Forget(const char *ini, const Game *g, const char *key)
     char sec[MAX_PATH + 16];
     Rec(g, sec);
     WritePrivateProfileString(sec, key, NULL, ini);
+}
+
+/* ------------------------------------------------------------ hosts (THUG Pro) */
+
+/* The OpenSpy names THUG Pro asks for: eight services, then each of its two gamenames' available,
+ * master and ms0-ms19 names. */
+void ThugName(int i, char *out)
+{
+    static const char *first[] = { "gpcm", "gpsp", "peerchat", "natneg1", "natneg2", "natneg3", "gamestats", "motd" };
+    static const char *game[] = { "thugpro", "thps6pc" };
+    if (i < 8) { sprintf(out, "%s.openspy.net", first[i]); return; }
+    i -= 8;
+    if (i % 22 == 0) sprintf(out, "%s.available.openspy.net", game[i / 22]);
+    else if (i % 22 == 1) sprintf(out, "%s.master.openspy.net", game[i / 22]);
+    else sprintf(out, "%s.ms%d.openspy.net", game[i / 22], i % 22 - 2);
+}
+
+static int LineIs(const char *line, const char *prefix) { return !strncmp(line, prefix, strlen(prefix)); }
+
+/* Our block's lines out of text (every block, and the scripts' and tests' too, which share the
+ * markers), and with add, a new block at the end pointing at ip. 0 if a marker line has no
+ * partner: then nothing changes. */
+int HostsEdit(char **text, const char *ip, int add)
+{
+    char *t = *text, *out, *o, *p, *from = NULL;
+    int opens = 0, closes = 0, i;
+    size_t need;
+    for (p = t; *p; ) {
+        if (LineIs(p, HOSTS_BEGIN)) opens++;
+        else if (LineIs(p, HOSTS_END)) closes++;
+        p = strchr(p, '\n');
+        if (!p) break;
+        p++;
+    }
+    if (opens != closes) return 0;
+    need = strlen(t) + 3 + (add ? (size_t)(THUG_NAMES + 2) * 64 : 0);
+    if (!(out = (char *)malloc(need))) return 0;
+    o = out;
+    for (p = t; *p; ) {
+        char *next = strchr(p, '\n');
+        size_t len = next ? (size_t)(next - p + 1) : strlen(p);
+        if (!from && LineIs(p, HOSTS_BEGIN)) from = p;
+        if (!from) { memcpy(o, p, len); o += len; }
+        else if (LineIs(p, HOSTS_END)) from = NULL;
+        p += len;
+    }
+    *o = 0;
+    if (add) {
+        char name[48];
+        if (o > out && o[-1] != '\n') { strcpy(o, "\r\n"); o += 2; }
+        o += sprintf(o, "%s\r\n", HOSTS_BEGIN_LINE);
+        for (i = 0; i < THUG_NAMES; i++) {
+            ThugName(i, name);
+            o += sprintf(o, "%s %s\r\n", ip, name);
+        }
+        o += sprintf(o, "%s\r\n", HOSTS_END);
+    }
+    free(t);
+    *text = out;
+    return 1;
+}
+
+/* Whether our block is in text, and the address its lines point at. */
+int HostsBlockIp(const char *text, char *ip, int size)
+{
+    const char *p = text;
+    while (p && *p) {
+        if (LineIs(p, HOSTS_BEGIN)) {
+            const char *q = strchr(p, '\n'), *e;
+            int n;
+            ip[0] = 0;
+            if (!q) return 1;
+            q++;
+            for (e = q; *e && *e != ' ' && *e != '\t' && *e != '\r' && *e != '\n'; e++) ;
+            n = (int)(e - q);
+            if (n < size) { memcpy(ip, q, n); ip[n] = 0; }
+            return 1;
+        }
+        p = strchr(p, '\n');
+        if (p) p++;
+    }
+    return 0;
+}
+
+static int IsNT(void) { return !(GetVersion() & 0x80000000); }
+
+/* The hosts file: drivers\etc in the system folder on NT (32-bit programs see the real one: it's
+ * outside 64-bit Windows' file redirection), the Windows folder on 95, 98 and ME. */
+static void HostsPath(char *out)
+{
+    if (IsNT()) { GetSystemDirectory(out, MAX_PATH); strcat(out, "\\drivers\\etc\\hosts"); }
+    else { GetWindowsDirectory(out, MAX_PATH); strcat(out, "\\hosts"); }
+}
+
+/* THUG Pro's master's address, looked up once (WSOCK32, loaded only for this). */
+static const char *ThugIp(void)
+{
+    static char ip[16];
+    typedef int (PASCAL *Startup)(WORD, WSADATA *);
+    typedef struct hostent *(PASCAL *ByName)(const char *);
+    typedef int (PASCAL *Cleanup)(void);
+    HMODULE ws;
+    if (ip[0]) return ip;
+    strcpy(ip, THUG_MASTER);
+    if ((ws = LoadLibrary("wsock32.dll")) != NULL) {
+        Startup start = (Startup)GetProcAddress(ws, "WSAStartup");
+        ByName byName = (ByName)GetProcAddress(ws, "gethostbyname");
+        Cleanup clean = (Cleanup)GetProcAddress(ws, "WSACleanup");
+        WSADATA wsa;
+        if (start && byName && clean && start(MAKEWORD(1, 1), &wsa) == 0) {
+            struct hostent *h = byName(THUG_LOOKUP);
+            if (h && h->h_addrtype == AF_INET && h->h_length == 4 && h->h_addr_list[0]) {
+                unsigned char *a = (unsigned char *)h->h_addr_list[0];
+                sprintf(ip, "%u.%u.%u.%u", a[0], a[1], a[2], a[3]);
+            }
+            clean();
+        }
+        FreeLibrary(ws);
+    }
+    return ip;
+}
+
+/* Change the hosts file here and now: 0 done, 1 a marker without its partner, 2 can't write. */
+static int HostsWrite(int add)
+{
+    char path[MAX_PATH + 32], backup[MAX_PATH + 48], *t;
+    HostsPath(path);
+    t = ReadText(path, NULL);
+    if (!t && !(t = (char *)calloc(1, 1))) return 2;
+    if (!HostsEdit(&t, ThugIp(), add)) { free(t); return 1; }
+    sprintf(backup, "%s.heat-backup", path);
+    if (add && Exists(path)) CopyFile(path, backup, TRUE);    /* once: the hosts file as it was first */
+    if (!WriteBytes(path, t, (long)strlen(t))) { free(t); return 2; }
+    free(t);
+    return 0;
+}
+
+int GamesHostsCommand(const char *mode)
+{
+    return HostsWrite(!stricmp(mode, "add"));
+}
+
+/* Run this program again as administrator with args, and wait for it. Windows asks the player
+ * first. Its exit code, or -1 if it didn't run (the player said no). */
+static int RunElevated(const char *args)
+{
+    typedef BOOL (WINAPI *Exec)(SHELLEXECUTEINFO *);
+    SHELLEXECUTEINFO sei;
+    char exe[MAX_PATH];
+    HMODULE sh;
+    Exec exec;
+    DWORD code = (DWORD)-1;
+    if (!(sh = LoadLibrary("shell32.dll"))) return -1;
+    if (!(exec = (Exec)GetProcAddress(sh, "ShellExecuteExA"))) { FreeLibrary(sh); return -1; }
+    GetModuleFileName(NULL, exe, sizeof exe);
+    memset(&sei, 0, sizeof sei);
+    sei.cbSize = sizeof sei;
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = "runas";
+    sei.lpFile = exe;
+    sei.lpParameters = args;
+    sei.nShow = SW_HIDE;
+    if (exec(&sei) && sei.hProcess) {
+        WaitForSingleObject(sei.hProcess, INFINITE);
+        GetExitCodeProcess(sei.hProcess, &code);
+        CloseHandle(sei.hProcess);
+    }
+    FreeLibrary(sh);
+    return (int)code;
+}
+
+/* Whether the hosts file sends THUG Pro to OpnHeat now. */
+static int HostsState(Game *g)
+{
+    char path[MAX_PATH + 32], ip[32], *t;
+    int there;
+    HostsPath(path);
+    g->partial = 0;
+    if (!(t = ReadText(path, NULL))) return ST_ORIGINAL;
+    there = HostsBlockIp(t, ip, sizeof ip);
+    free(t);
+    if (!there) return ST_ORIGINAL;
+    if (strcmp(ip, ThugIp())) { g->partial = 1; return ST_ORIGINAL; }
+    return ST_PATCHED;
+}
+
+/* Add or remove THUG Pro's lines, as administrator if Windows needs that. */
+static int HostsChange(const Game *g, int add, char *report, int size)
+{
+    int r = HostsWrite(add);
+    if (r == 2 && IsNT()) r = RunElevated(add ? "/thughosts:add" : "/thughosts:remove");
+    switch (r) {
+    case 0:  Report(report, size, g, add ? "the hosts file now sends THUG Pro to OpnHeat." : "OpnHeat's lines are out of the hosts file."); return 0;
+    case 1:  Report(report, size, g, "the hosts file has an OpnHeat marker line without its partner: fix it by hand. Nothing changed."); return 1;
+    case -1: Report(report, size, g, "Windows didn't give administrator rights. Nothing changed."); return 1;
+    default: Report(report, size, g, "can't write the hosts file (is security software guarding it?). Nothing changed."); return 1;
+    }
 }
 
 /* The game's file as it should be: bytes patched, or the ini with our lines. ini (opnheat.ini)
@@ -819,6 +1071,7 @@ int GameApply(const Game *g, int host, const char *ini, char *report, int size)
     host = host && g->def->hostText;
     if (g->state == ST_MISSING || g->state == ST_UNKNOWN) { Report(report, size, g, "left alone."); return 1; }
     if (g->state == ST_PATCHED && !(host && !g->hosting)) { Report(report, size, g, "already set up."); return 0; }
+    if (g->def->kind == GK_HOSTS) return HostsChange(g, 1, report, size);
     if (Build(g, host, ini, &buf, &len, &added, report, size)) return 1;
     Paths(g, file, backup);
     if (!Exists(backup) && !CopyFile(file, backup, TRUE)) {
@@ -868,6 +1121,20 @@ int GameSaveCopy(const Game *g, int host, const char *outdir, char *readme, int 
     int added;
     host = host && g->def->hostText;
     if (g->state == ST_MISSING || g->state == ST_UNKNOWN) { Report(report, size, g, "left alone."); return 1; }
+    if (g->def->kind == GK_HOSTS) {
+        char hosts[MAX_PATH + 32];
+        if (!(buf = (char *)calloc(1, 1)) || !HostsEdit(&buf, ThugIp(), 1)) { free(buf); Report(report, size, g, "can't make its lines."); return 1; }
+        sprintf(dest, "%s\\thugpro\\hosts-lines.txt", outdir);
+        MakeDirs(dest);
+        if (!WriteBytes(dest, buf, (long)strlen(buf))) { free(buf); Report(report, size, g, "can't write the copy."); return 1; }
+        free(buf);
+        HostsPath(hosts);
+        sprintf(line, "%s\r\n  Add the lines in thugpro\\hosts-lines.txt to the end of\r\n  %s\r\n"
+                      "  (open Notepad as administrator to save it there)\r\n\r\n", g->def->title, hosts);
+        Append(readme, rsize, line);
+        Report(report, size, g, "its hosts lines saved.");
+        return 0;
+    }
     if (Build(g, host, NULL, &buf, &len, &added, report, size)) return 1;
     sprintf(dest, "%s\\%s\\%s", outdir, g->def->id, g->def->file);
     MakeDirs(dest);
@@ -896,6 +1163,10 @@ int GameUndo(const Game *g, const char *ini, char *report, int size)
     char file[MAX_PATH * 2], backup[MAX_PATH * 2 + 16], was[16];
     const char *id = g->def->id;
     if (g->state == ST_MISSING) { Report(report, size, g, "not found."); return 1; }
+    if (g->def->kind == GK_HOSTS) {
+        if (g->state != ST_PATCHED && !g->partial) { Report(report, size, g, "nothing to undo."); return 0; }
+        return HostsChange(g, 0, report, size);
+    }
     Paths(g, file, backup);
     if (g->def->kind == GK_BYTES) {
         if (Exists(backup)) {

@@ -205,6 +205,50 @@ static void apply_tests(void)
     DeleteFile(ini);
 }
 
+
+/* THUG Pro's hosts lines: the 52 names, adding (twice is still one block), replacing the scripts'
+ * block, removing, and refusing a file with a marker line that has no partner. */
+static void hosts_tests(void)
+{
+    char name[48], ip[32], *t;
+    const char *orig = "127.0.0.1 localhost\r\n::1 localhost";
+    int i, n;
+    ThugName(0, name);  check(!strcmp(name, "gpcm.openspy.net"), "thug: first name");
+    ThugName(8, name);  check(!strcmp(name, "thugpro.available.openspy.net"), "thug: thugpro.available");
+    ThugName(9, name);  check(!strcmp(name, "thugpro.master.openspy.net"), "thug: thugpro.master");
+    ThugName(29, name); check(!strcmp(name, "thugpro.ms19.openspy.net"), "thug: thugpro.ms19");
+    ThugName(30, name); check(!strcmp(name, "thps6pc.available.openspy.net"), "thug: thps6pc.available");
+    ThugName(THUG_NAMES - 1, name); check(!strcmp(name, "thps6pc.ms19.openspy.net"), "thug: last name");
+
+    t = (char *)malloc(strlen(orig) + 1);
+    strcpy(t, orig);
+    check(!HostsBlockIp(t, ip, sizeof ip), "hosts: no block yet");
+    check(HostsEdit(&t, "192.0.2.5", 1) && HostsEdit(&t, "192.0.2.5", 1), "hosts: add twice");
+    for (n = 0, i = 0; t[i]; i++) n += t[i] == '\n';
+    check(n == 2 + THUG_NAMES + 2, "hosts: one block of 52 lines and its markers");
+    check(!strncmp(t, "127.0.0.1 localhost\r\n::1 localhost\r\n# >>> OpnHeat THUG Pro", 57), "hosts: block after the old lines");
+    check(strstr(t, "192.0.2.5 peerchat.openspy.net\r\n") && strstr(t, "192.0.2.5 thps6pc.ms19.openspy.net\r\n# <<< OpnHeat THUG Pro\r\n"),
+          "hosts: lines and end marker");
+    check(HostsBlockIp(t, ip, sizeof ip) && !strcmp(ip, "192.0.2.5"), "hosts: block's address");
+    check(HostsEdit(&t, "198.51.100.7", 1) && HostsBlockIp(t, ip, sizeof ip) && !strcmp(ip, "198.51.100.7") &&
+          !strstr(t, "192.0.2.5"), "hosts: re-add replaces the address");
+    check(HostsEdit(&t, "", 0) && !strcmp(t, "127.0.0.1 localhost\r\n::1 localhost\r\n"), "hosts: remove leaves the rest");
+    free(t);
+
+    /* The scripts' block (another first marker line, LF endings) is replaced too. */
+    orig = "a b\n# >>> OpnHeat THUG Pro (sh thugpro-hosts.sh remove takes this out)\n1.2.3.4 gpcm.openspy.net\n# <<< OpnHeat THUG Pro\nc d\n";
+    t = (char *)malloc(strlen(orig) + 1);
+    strcpy(t, orig);
+    check(HostsEdit(&t, "", 0) && !strcmp(t, "a b\nc d\n"), "hosts: the script's block removed");
+    free(t);
+
+    orig = "a b\r\n# >>> OpnHeat THUG Pro\r\n1.2.3.4 gpcm.openspy.net\r\n";
+    t = (char *)malloc(strlen(orig) + 1);
+    strcpy(t, orig);
+    check(!HostsEdit(&t, "192.0.2.5", 1) && !strcmp(t, orig), "hosts: a marker without its partner changes nothing");
+    free(t);
+}
+
 int main(int argc, char **argv)
 {
     char out[256];
@@ -269,6 +313,7 @@ int main(int argc, char **argv)
 
     games_tests();
     apply_tests();
+    hosts_tests();
     printf(failed ? "%d FAILED\n" : "heatlink: all passed\n", failed);
     return failed ? 1 : 0;
 }

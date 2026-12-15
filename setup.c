@@ -23,6 +23,11 @@ static int rows;
 static const char *s_ini;
 static int s_preset = -1, s_presetHost;   /* a game to tick on opening, from heat://host/swrc */
 static HWND s_wnd, s_details;
+/* The rows ticked when Apply, Undo or Save copies ran, ticked again in the rebuilt window, so the
+ * player can undo (or redo) the same games without ticking them again. */
+typedef struct { const GameDef *def; char folder[MAX_PATH]; int host; } Keep;
+static Keep s_keep[MAX_ROWS];
+static int s_kept = -1;   /* how many; -1: none kept, the usual ticks */
 static HFONT s_font, s_fixed;
 
 static int Ticked(int id) { HWND c = GetDlgItem(s_wnd, id); return c && SendMessage(c, BM_GETCHECK, 0, 0) == BST_CHECKED; }
@@ -31,7 +36,7 @@ static int Host(int i) { return Ticked(ID_HOST + i); }
 static void Describe(void)
 {
     static char text[12288];
-    char one[2048];
+    char one[4096];
     int i, any = 0;
     text[0] = 0;
     for (i = 0; i < rows; i++) {
@@ -144,6 +149,14 @@ static void ChangeFolder(int row, const GameDef *d)
 
 /* ------------------------------------------------------------ the window */
 
+/* The kept tick for this row's game and folder, or NULL. */
+static const Keep *Kept(const Game *g)
+{
+    int k;
+    for (k = 0; k < s_kept; k++) if (s_keep[k].def == g->def && !stricmp(s_keep[k].folder, g->folder)) return &s_keep[k];
+    return NULL;
+}
+
 static void Build(void)
 {
     HWND c;
@@ -155,14 +168,17 @@ static void Build(void)
     y += 38;
     for (i = 0; i < rows; i++) {
         const Game *g = &games[i];
+        const Keep *keep;
         char label[160], where[MAX_PATH + 120];
         int found = g->state != ST_MISSING, usable = found && g->state != ST_UNKNOWN;
         int last = i + 1 >= rows || games[i + 1].def != g->def;
         if (found) sprintf(label, "%s  (%s)", g->def->title, g->source);
         else strcpy(label, g->def->title);
         c = Make(s_wnd, "BUTTON", label, BS_AUTOCHECKBOX | WS_TABSTOP, 14, y, 420, 18, ID_GAME + i);
+        keep = Kept(g);
         if (!usable) EnableWindow(c, FALSE);
-        else if (g->state == ST_ORIGINAL || (s_preset >= 0 && g->def == &gameDefs[s_preset])) SendMessage(c, BM_SETCHECK, BST_CHECKED, 0);
+        else if (s_kept >= 0 ? keep != NULL : g->state == ST_ORIGINAL || (s_preset >= 0 && g->def == &gameDefs[s_preset]))
+            SendMessage(c, BM_SETCHECK, BST_CHECKED, 0);
         Make(s_wnd, "BUTTON", g->folder[0] ? "Folder..." : "Set folder...", WS_TABSTOP, 440, y - 2, 80, 22, ID_FOLDER + i);
         if (last && g->folder[0]) Make(s_wnd, "BUTTON", "Add copy...", WS_TABSTOP, 526, y - 2, 86, 22, ID_ADD + (int)(g->def - gameDefs));
         y += 20;
@@ -173,7 +189,8 @@ static void Build(void)
         y += 18;
         if (g->def->hostText && usable) {
             c = Make(s_wnd, "BUTTON", g->def->hostText, BS_AUTOCHECKBOX | WS_TABSTOP, 32, y, 400, 18, ID_HOST + i);
-            if (g->hosting || (s_preset >= 0 && g->def == &gameDefs[s_preset] && s_presetHost)) SendMessage(c, BM_SETCHECK, BST_CHECKED, 0);
+            if (s_kept >= 0 ? keep && keep->host : g->hosting || (s_preset >= 0 && g->def == &gameDefs[s_preset] && s_presetHost))
+                SendMessage(c, BM_SETCHECK, BST_CHECKED, 0);
             y += 20;
         }
         y += 4;
@@ -195,6 +212,7 @@ static void Build(void)
         SetWindowPos(s_wnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER);
     }
     s_preset = -1;
+    s_kept = -1;
     Describe();
 }
 
@@ -214,14 +232,18 @@ static void Act(int what)
         strcpy(readme, "OpnHeat Patcher saved these changed files instead of changing your games.\r\n"
                        "Each one replaces a file in your game's folder. Keep the originals somewhere safe.\r\n\r\n");
     }
+    s_kept = 0;
     for (i = 0; i < rows; i++) {
         if (!Ticked(ID_GAME + i)) continue;
         any = 1;
+        s_keep[s_kept].def = games[i].def;
+        strcpy(s_keep[s_kept].folder, games[i].folder);
+        s_keep[s_kept++].host = Host(i);
         if (what == ID_APPLY) failed |= GameApply(&games[i], Host(i), s_ini, report, sizeof report);
         else if (what == ID_UNDO) failed |= GameUndo(&games[i], s_ini, report, sizeof report);
         else failed |= GameSaveCopy(&games[i], Host(i), outdir, readme, sizeof readme, report, sizeof report);
     }
-    if (!any) { MessageBox(s_wnd, "Tick at least one game first.", TITLE, MB_ICONINFORMATION); return; }
+    if (!any) { s_kept = -1; MessageBox(s_wnd, "Tick at least one game first.", TITLE, MB_ICONINFORMATION); return; }
     if (what == ID_COPY) {
         HANDLE f;
         DWORD put;

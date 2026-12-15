@@ -5,7 +5,7 @@
 
 #include <windows.h>
 
-enum { GK_BYTES, GK_INI };                 /* how a game is pointed at OpnHeat */
+enum { GK_BYTES, GK_INI, GK_HOSTS };       /* how a game is pointed at OpnHeat */
 enum { ST_MISSING, ST_ORIGINAL, ST_PATCHED, ST_UNKNOWN };
 
 typedef struct {
@@ -17,6 +17,7 @@ typedef struct {
     const char *steamApp;   /* Steam app id, or NULL */
     const char *retailKey;  /* HKLM key with a Folder value, or NULL */
     const char *hostText;   /* the "also host" checkbox's label, or NULL */
+    const char *localDir;   /* a folder under the player's LOCALAPPDATA it installs to, or NULL */
 } GameDef;
 
 typedef struct {
@@ -27,11 +28,12 @@ typedef struct {
     int state;
     int hosting;            /* the host part is already done */
     int variant;            /* ut99: 469 (rewrites its master list); unreal: 227 */
-    int partial;            /* ini games: OpnHeat's first master is there, its second isn't yet */
+    int partial;            /* ini games: OpnHeat's first master is there, its second isn't yet;
+                               hosts: our lines are there, for an old address */
 } Game;
 
 extern const GameDef gameDefs[];
-#define GAME_COUNT 6
+#define GAME_COUNT 7
 #define MAX_COPIES 8        /* folders per game in opnheat.ini */
 #define MAX_ROWS   32
 
@@ -59,6 +61,13 @@ int GameUndo(const Game *g, const char *ini, char *report, int size);
 
 const char *GameStateText(const Game *g);
 
+/* THUG Pro (GK_HOSTS): its lobby, lists and joins use OpenSpy's names, which lines in the hosts
+ * file send to OpnHeat's THUG Pro master (docs/THUGPRO.md). The patcher runs itself with
+ * /thughosts:add or /thughosts:remove, as administrator, to change the hosts file where Windows
+ * needs that; GamesHostsCommand is that run. Returns its exit code: 0 done, 1 the file has a
+ * marker line without its partner, 2 can't write it. */
+int GamesHostsCommand(const char *mode);
+
 /* Pure helpers, exposed for the self-test. Text helpers work on a NUL-terminated buffer that
  * IniInsert/IniSet/IniRemove may reallocate. */
 long PatchCount(const unsigned char *buf, long len, const unsigned char *pat, long n);
@@ -71,5 +80,9 @@ int  IniNextIndex(const char *text, const char *section, const char *key);
 int  IniInsert(char **text, const char *section, const char *afterKey, const char *line);
 int  IniSet(char **text, const char *section, const char *key, const char *value);
 int  IniRemove(char **text, const char *section, const char *needle);
+#define THUG_NAMES 52
+void ThugName(int i, char *out);           /* the i'th OpenSpy name THUG Pro asks for */
+int  HostsEdit(char **text, const char *ip, int add);   /* 0: a marker without its partner */
+int  HostsBlockIp(const char *text, char *ip, int size); /* our lines are there: their address */
 
 #endif
