@@ -645,6 +645,7 @@ const char *GameStateText(const Game *g)
     case ST_ORIGINAL: return !g->partial ? "not set up"
                            : g->def->kind != GK_HOSTS ? "set up for one OpnHeat master: Apply adds the other"
                            : g->partial == 2 ? "set up for THUG Pro only: Apply adds reTHAWed's"
+                           : g->partial == 3 ? "set up with older lines: Apply adds the missing ones"
                            : "set up for an old OpnHeat address: Apply updates it";
     case ST_PATCHED:  return g->hosting ? "set up for OpnHeat, hosting too" : "set up for OpnHeat";
     default:          return "a version OpnHeat Patcher doesn't know: left alone";
@@ -670,6 +671,7 @@ void GameDescribe(const Game *g, int host, char *out, int size)
         sprintf(line, "  In the hosts file (%s), %sadd these %d lines,\r\n"
                       "  sending OpenSpy's names to OpnHeat's master for THUG Pro and reTHAWed:\r\n",
                 path, g->partial == 2 ? "replace THUG Pro's lines with both games': "
+                      : g->partial == 3 ? "replace OpnHeat's older lines: "
                       : g->partial ? "replace OpnHeat's old lines: " : "", HOSTS_NAMES);
         Append(out, size, line);
         sprintf(line, "    %s\r\n", HOSTS_BEGIN_LINE);
@@ -779,14 +781,15 @@ static void Forget(const char *ini, const Game *g, const char *key)
 
 /* ------------------------------------------------------------ hosts (THUG Pro and reTHAWed) */
 
-/* The OpenSpy names THUG Pro and reTHAWed ask for: eight services, then each gamename's (THUG
- * Pro's two, then reTHAWed's) available, master and ms0-ms19 names. */
+/* The OpenSpy names THUG Pro and reTHAWed ask for: nine services (reTHAWed's heartbeats go to plain
+ * master), then each gamename's (THUG Pro's two, then reTHAWed's) available, master and ms0-ms19
+ * names. */
 void HostsName(int i, char *out)
 {
-    static const char *first[] = { "gpcm", "gpsp", "peerchat", "natneg1", "natneg2", "natneg3", "gamestats", "motd" };
+    static const char *first[] = { "gpcm", "gpsp", "peerchat", "natneg1", "natneg2", "natneg3", "gamestats", "motd", "master" };
     static const char *game[] = { "thugpro", "thps6pc", "rethawed" };
-    if (i < 8) { sprintf(out, "%s.openspy.net", first[i]); return; }
-    i -= 8;
+    if (i < 9) { sprintf(out, "%s.openspy.net", first[i]); return; }
+    i -= 9;
     if (i % 22 == 0) sprintf(out, "%s.available.openspy.net", game[i / 22]);
     else if (i % 22 == 1) sprintf(out, "%s.master.openspy.net", game[i / 22]);
     else sprintf(out, "%s.ms%d.openspy.net", game[i / 22], i % 22 - 2);
@@ -837,30 +840,43 @@ int HostsEdit(char **text, const char *ip, int add)
     return 1;
 }
 
-/* Whether our block is in text (2 with every name, 1 without reTHAWed's: THUG Pro's old block),
- * and the address its lines point at. */
+/* Whether a block's line names name: "<address> <name>". */
+static int LineNames(const char *q, const char *name)
+{
+    size_t n = strlen(name);
+    while (*q && *q != ' ' && *q != '\t' && *q != '\n') q++;
+    while (*q == ' ' || *q == '\t') q++;
+    return !strncmp(q, name, n) && (q[n] == '\r' || q[n] == '\n' || !q[n]);
+}
+
+/* Whether our block is in text (2 with every name; 1 without reTHAWed's: THUG Pro's old block; 3
+ * with reTHAWed's but not every name), and the address its lines point at. */
 int HostsBlockIp(const char *text, char *ip, int size)
 {
     const char *p = text;
-    char last[48];
-    HostsName(HOSTS_NAMES - 1, last);
     while (p && *p) {
         if (LineIs(p, HOSTS_BEGIN)) {
             const char *q = strchr(p, '\n'), *e;
-            int n, all = 0;
+            char name[48], seen[HOSTS_NAMES];
+            int n, i, all = 1, rt = 0;
             ip[0] = 0;
             if (!q) return 1;
             q++;
             for (e = q; *e && *e != ' ' && *e != '\t' && *e != '\r' && *e != '\n'; e++) ;
             n = (int)(e - q);
             if (n < size) { memcpy(ip, q, n); ip[n] = 0; }
-            for (; q && *q && !LineIs(q, HOSTS_END); q = strchr(q, '\n'), q = q ? q + 1 : NULL) {
-                const char *s = q;
-                while (*s && *s != ' ' && *s != '\t' && *s != '\n') s++;
-                while (*s == ' ' || *s == '\t') s++;
-                if (!strncmp(s, last, strlen(last)) && (s[strlen(last)] == '\r' || s[strlen(last)] == '\n' || !s[strlen(last)])) all = 1;
+            memset(seen, 0, sizeof seen);
+            for (; q && *q && !LineIs(q, HOSTS_END); q = strchr(q, '\n'), q = q ? q + 1 : NULL)
+                for (i = 0; i < HOSTS_NAMES; i++) {
+                    HostsName(i, name);
+                    if (!seen[i] && LineNames(q, name)) { seen[i] = 1; break; }
+                }
+            for (i = 0; i < HOSTS_NAMES; i++) {
+                HostsName(i, name);
+                if (!seen[i]) all = 0;
+                else if (!strncmp(name, "rethawed.", 9)) rt = 1;
             }
-            return all ? 2 : 1;
+            return all ? 2 : rt ? 3 : 1;
         }
         p = strchr(p, '\n');
         if (p) p++;
@@ -967,7 +983,7 @@ static int HostsState(Game *g)
     free(t);
     if (!there) return ST_ORIGINAL;
     if (strcmp(ip, ThugIp())) { g->partial = 1; return ST_ORIGINAL; }
-    if (there == 1) { g->partial = 2; return ST_ORIGINAL; }
+    if (there != 2) { g->partial = there == 1 ? 2 : 3; return ST_ORIGINAL; }
     return ST_PATCHED;
 }
 

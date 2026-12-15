@@ -32,7 +32,7 @@ typedef struct {
     int variant;            /* ut99: 469 (rewrites its master list); unreal: 227 */
     int partial;            /* ini games: OpnHeat's first master is there, its second isn't yet;
                                hosts: 1 our lines are there, for an old address; 2 THUG Pro's
-                               lines only, without reTHAWed's */
+                               lines only, without reTHAWed's; 3 an older set of both */
 } Game;
 
 extern const GameDef gameDefs[];
@@ -84,11 +84,13 @@ int  IniNextIndex(const char *text, const char *section, const char *key);
 int  IniInsert(char **text, const char *section, const char *afterKey, const char *line);
 int  IniSet(char **text, const char *section, const char *key, const char *value);
 int  IniRemove(char **text, const char *section, const char *needle);
-#define HOSTS_NAMES 74
+#define HOSTS_NAMES 75
 void HostsName(int i, char *out);          /* the i'th OpenSpy name THUG Pro or reTHAWed asks for */
 int  HostsEdit(char **text, const char *ip, int add);   /* 0: a marker without its partner */
 int  HostsBlockIp(const char *text, char *ip, int size); /* 0 no block; 1 one without reTHAWed's names
-                                                            (THUG Pro's old 52); 2 all of them. ip:
-                                                            the address its lines point at */
+                                                            (THUG Pro's old 52); 2 all of them; 3
+                                                            reTHAWed's but not every name (patcher
+                                                            0.2.6's 74). ip: the address its lines
+                                                            point at */
 
 #endif

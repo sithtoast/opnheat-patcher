@@ -206,32 +206,33 @@ static void apply_tests(void)
 }
 
 
-/* THUG Pro's and reTHAWed's hosts lines: the 74 names, adding (twice is still one block),
- * replacing the scripts' block and THUG Pro's old 52, removing, and refusing a file with a marker
- * line that has no partner. */
+/* THUG Pro's and reTHAWed's hosts lines: the 75 names, adding (twice is still one block),
+ * replacing the scripts' block, THUG Pro's old 52 and 0.2.6's 74, removing, and refusing a file
+ * with a marker line that has no partner. */
 static void hosts_tests(void)
 {
     char name[48], ip[32], *t;
     const char *orig = "127.0.0.1 localhost\r\n::1 localhost";
     int i, n;
     HostsName(0, name);  check(!strcmp(name, "gpcm.openspy.net"), "hosts: first name");
-    HostsName(8, name);  check(!strcmp(name, "thugpro.available.openspy.net"), "hosts: thugpro.available");
-    HostsName(9, name);  check(!strcmp(name, "thugpro.master.openspy.net"), "hosts: thugpro.master");
-    HostsName(29, name); check(!strcmp(name, "thugpro.ms19.openspy.net"), "hosts: thugpro.ms19");
-    HostsName(30, name); check(!strcmp(name, "thps6pc.available.openspy.net"), "hosts: thps6pc.available");
-    HostsName(51, name); check(!strcmp(name, "thps6pc.ms19.openspy.net"), "hosts: thps6pc.ms19");
-    HostsName(52, name); check(!strcmp(name, "rethawed.available.openspy.net"), "hosts: rethawed.available");
-    HostsName(53, name); check(!strcmp(name, "rethawed.master.openspy.net"), "hosts: rethawed.master");
-    HostsName(HOSTS_NAMES - 1, name); check(HOSTS_NAMES == 74 && !strcmp(name, "rethawed.ms19.openspy.net"), "hosts: last name");
+    HostsName(8, name);  check(!strcmp(name, "master.openspy.net"), "hosts: master (reTHAWed's heartbeats)");
+    HostsName(9, name);  check(!strcmp(name, "thugpro.available.openspy.net"), "hosts: thugpro.available");
+    HostsName(10, name); check(!strcmp(name, "thugpro.master.openspy.net"), "hosts: thugpro.master");
+    HostsName(30, name); check(!strcmp(name, "thugpro.ms19.openspy.net"), "hosts: thugpro.ms19");
+    HostsName(31, name); check(!strcmp(name, "thps6pc.available.openspy.net"), "hosts: thps6pc.available");
+    HostsName(52, name); check(!strcmp(name, "thps6pc.ms19.openspy.net"), "hosts: thps6pc.ms19");
+    HostsName(53, name); check(!strcmp(name, "rethawed.available.openspy.net"), "hosts: rethawed.available");
+    HostsName(54, name); check(!strcmp(name, "rethawed.master.openspy.net"), "hosts: rethawed.master");
+    HostsName(HOSTS_NAMES - 1, name); check(HOSTS_NAMES == 75 && !strcmp(name, "rethawed.ms19.openspy.net"), "hosts: last name");
 
     t = (char *)malloc(strlen(orig) + 1);
     strcpy(t, orig);
     check(!HostsBlockIp(t, ip, sizeof ip), "hosts: no block yet");
     check(HostsEdit(&t, "192.0.2.5", 1) && HostsEdit(&t, "192.0.2.5", 1), "hosts: add twice");
     for (n = 0, i = 0; t[i]; i++) n += t[i] == '\n';
-    check(n == 2 + HOSTS_NAMES + 2, "hosts: one block of 74 lines and its markers");
+    check(n == 2 + HOSTS_NAMES + 2, "hosts: one block of 75 lines and its markers");
     check(!strncmp(t, "127.0.0.1 localhost\r\n::1 localhost\r\n# >>> OpnHeat THUG Pro and reTHAWed (", 72), "hosts: block after the old lines");
-    check(strstr(t, "192.0.2.5 peerchat.openspy.net\r\n") && strstr(t, "192.0.2.5 thps6pc.ms19.openspy.net\r\n192.0.2.5 rethawed.available") &&
+    check(strstr(t, "192.0.2.5 peerchat.openspy.net\r\n") && strstr(t, "192.0.2.5 motd.openspy.net\r\n192.0.2.5 master.openspy.net\r\n") && strstr(t, "192.0.2.5 thps6pc.ms19.openspy.net\r\n192.0.2.5 rethawed.available") &&
           strstr(t, "192.0.2.5 rethawed.ms19.openspy.net\r\n# <<< OpnHeat THUG Pro and reTHAWed\r\n"), "hosts: lines and end marker");
     check(HostsBlockIp(t, ip, sizeof ip) == 2 && !strcmp(ip, "192.0.2.5"), "hosts: block's address, every name");
     check(HostsEdit(&t, "198.51.100.7", 1) && HostsBlockIp(t, ip, sizeof ip) && !strcmp(ip, "198.51.100.7") &&
@@ -247,7 +248,7 @@ static void hosts_tests(void)
     check(HostsEdit(&t, "", 0) && !strcmp(t, "a b\nc d\n"), "hosts: the script's block removed");
     free(t);
 
-    /* THUG Pro's old 52-line block: Apply replaces it with all 74. */
+    /* THUG Pro's old 52-line block: Apply replaces it with all 75. */
     t = (char *)calloc(1, 1);
     check(HostsEdit(&t, "192.0.2.5", 1), "hosts: make a block");
     {
@@ -257,6 +258,14 @@ static void hosts_tests(void)
     check(HostsBlockIp(t, ip, sizeof ip) == 1, "hosts: without reTHAWed's names, THUG Pro's only");
     check(HostsEdit(&t, "192.0.2.5", 1) && HostsBlockIp(t, ip, sizeof ip) == 2 && strstr(t, "rethawed.ms7.openspy.net"),
           "hosts: Apply adds reTHAWed's");
+
+    /* 0.2.6's 74 lines, without plain master: older, and Apply adds it. */
+    {
+        char *r = strstr(t, "192.0.2.5 master.openspy.net\r\n");
+        if (r) memmove(r, r + 30, strlen(r + 30) + 1);
+    }
+    check(!strstr(t, " master.openspy.net") && HostsBlockIp(t, ip, sizeof ip) == 3, "hosts: without plain master, an older set");
+    check(HostsEdit(&t, "192.0.2.5", 1) && HostsBlockIp(t, ip, sizeof ip) == 2, "hosts: Apply adds plain master");
     free(t);
 
     orig = "a b\r\n# >>> OpnHeat THUG Pro\r\n1.2.3.4 gpcm.openspy.net\r\n";

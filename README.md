@@ -26,7 +26,7 @@ Runs on Windows 95 and every later Windows. One small exe, no installer: `opnhea
 | …with OldUnreal's patch 469 | also `bKeepMasterServer=True` under `[UBrowser.UBrowserMainClientWindow]`; otherwise 469 replaces the list from OldUnreal's online list at every start | the old value |
 | …and to announce servers | `ServerActors=IpServer.UdpServerUplink MasterServerAddress=master.opnheat.net MasterServerPort=27900` and the same for `master2.opnheat.net` under `[Engine.GameEngine]` | the lines it added removed |
 | Unreal / Unreal Gold | `ListFactories[n]=…GameName=unreal` for both masters under `[UBrowserAll]` in `System\Unreal.ini` (226), or unnumbered `ListFactories=` lines under `[UBrowserServerListWindow UBrowserAll]` (227) | the lines it added removed |
-| THUG Pro and reTHAWed | 74 lines in the hosts file sending OpenSpy's names to OpnHeat's master for both games, between two marker lines (THUG Pro's updater would undo a change to its own files). Windows asks for administrator rights for this step only | the lines removed |
+| THUG Pro and reTHAWed | 75 lines in the hosts file sending OpenSpy's names to OpnHeat's master for both games, between two marker lines (THUG Pro's updater would undo a change to its own files). Windows asks for administrator rights for this step only | the lines removed |
 
 INI files are also copied once to `<name>.heat-backup`. Masters already listed stay. If OpnHeat
 was already in a game's list before the launcher touched it, Undo leaves that line alone. A file
