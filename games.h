@@ -18,6 +18,8 @@ typedef struct {
     const char *retailKey;  /* HKLM key with a Folder value, or NULL */
     const char *hostText;   /* the "also host" checkbox's label, or NULL */
     const char *localDir;   /* a folder under the player's LOCALAPPDATA it installs to, or NULL */
+    const char *altFile;    /* another game this row serves (hosts lines): its file, or NULL */
+    const char *rootDir;    /* a folder at the top of the Windows drive it installs to, or NULL */
 } GameDef;
 
 typedef struct {
@@ -29,7 +31,8 @@ typedef struct {
     int hosting;            /* the host part is already done */
     int variant;            /* ut99: 469 (rewrites its master list); unreal: 227 */
     int partial;            /* ini games: OpnHeat's first master is there, its second isn't yet;
-                               hosts: our lines are there, for an old address */
+                               hosts: 1 our lines are there, for an old address; 2 THUG Pro's
+                               lines only, without reTHAWed's */
 } Game;
 
 extern const GameDef gameDefs[];
@@ -61,8 +64,9 @@ int GameUndo(const Game *g, const char *ini, char *report, int size);
 
 const char *GameStateText(const Game *g);
 
-/* THUG Pro (GK_HOSTS): its lobby, lists and joins use OpenSpy's names, which lines in the hosts
- * file send to OpnHeat's THUG Pro master (docs/THUGPRO.md). The patcher runs itself with
+/* THUG Pro and reTHAWed (GK_HOSTS, one row): their lobbies, lists and joins use OpenSpy's names,
+ * which one block of lines in the hosts file sends to OpnHeat's master for both (docs/THUGPRO.md,
+ * docs/RETHAWED.md). The patcher runs itself with
  * /thughosts:add or /thughosts:remove, as administrator, to change the hosts file where Windows
  * needs that; GamesHostsCommand is that run. Returns its exit code: 0 done, 1 the file has a
  * marker line without its partner, 2 can't write it. */
@@ -80,9 +84,11 @@ int  IniNextIndex(const char *text, const char *section, const char *key);
 int  IniInsert(char **text, const char *section, const char *afterKey, const char *line);
 int  IniSet(char **text, const char *section, const char *key, const char *value);
 int  IniRemove(char **text, const char *section, const char *needle);
-#define THUG_NAMES 52
-void ThugName(int i, char *out);           /* the i'th OpenSpy name THUG Pro asks for */
+#define HOSTS_NAMES 74
+void HostsName(int i, char *out);          /* the i'th OpenSpy name THUG Pro or reTHAWed asks for */
 int  HostsEdit(char **text, const char *ip, int add);   /* 0: a marker without its partner */
-int  HostsBlockIp(const char *text, char *ip, int size); /* our lines are there: their address */
+int  HostsBlockIp(const char *text, char *ip, int size); /* 0 no block; 1 one without reTHAWed's names
+                                                            (THUG Pro's old 52); 2 all of them. ip:
+                                                            the address its lines point at */
 
 #endif

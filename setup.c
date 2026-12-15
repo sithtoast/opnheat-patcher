@@ -131,17 +131,25 @@ static int AskFolder(const char *prompt, const char *initial, char *out)
     return 1;
 }
 
+/* The game's file as the player is told it: with the other game's, for a row that serves two. */
+static void FileNames(const GameDef *d, char *out)
+{
+    if (d->altFile) sprintf(out, "%s or %s", d->file, d->altFile);
+    else strcpy(out, d->file);
+}
+
 static void ChangeFolder(int row, const GameDef *d)
 {
-    char prompt[MAX_PATH + 300], folder[MAX_PATH];
+    char prompt[MAX_PATH + 300], folder[MAX_PATH], files[MAX_PATH];
     const char *now = row >= 0 ? games[row].folder : "";
+    FileNames(d, files);
     for (;;) {
-        sprintf(prompt, "%s %s: paste the folder that holds %s%s", row >= 0 ? "Folder for" : "Another copy of", d->title, d->file,
+        sprintf(prompt, "%s %s: paste the folder that holds %s%s", row >= 0 ? "Folder for" : "Another copy of", d->title, files,
                 row >= 0 && games[row].state != ST_MISSING ? ". Leave it empty to stop listing this copy." : ".");
         if (!AskFolder(prompt, now, folder)) return;
         if (!folder[0] && row < 0) return;
         if (!GamesSetFolder(games, rows, row, d, folder, s_ini)) return;
-        sprintf(prompt, "That folder doesn't have %s in it.", d->file);
+        sprintf(prompt, "That folder doesn't have %s in it.", files);
         MessageBox(s_wnd, prompt, TITLE, MB_ICONWARNING);
         now = folder;
     }
@@ -169,11 +177,31 @@ static void Build(void)
     for (i = 0; i < rows; i++) {
         const Game *g = &games[i];
         const Keep *keep;
-        char label[160], where[MAX_PATH + 120];
+        char label[200], where[MAX_PATH + 120], files[MAX_PATH];
         int found = g->state != ST_MISSING, usable = found && g->state != ST_UNKNOWN;
         int last = i + 1 >= rows || games[i + 1].def != g->def;
-        if (found) sprintf(label, "%s  (%s)", g->def->title, g->source);
-        else strcpy(label, g->def->title);
+        FileNames(g->def, files);
+        /* The hosts lines are one change for every copy: one tick, on the first row, and the
+         * other copies' folders under it. */
+        if (g->def->kind == GK_HOSTS && i > 0 && games[i - 1].def == g->def) {
+            if (found) sprintf(where, "%s  -  %s", g->folder, GameStateText(g));
+            else sprintf(where, "%s  -  %s isn't there any more", g->folder, files);
+            Make(s_wnd, "STATIC", where, SS_NOPREFIX, 32, y, 400, 16, -1);
+            Make(s_wnd, "BUTTON", "Folder...", WS_TABSTOP, 440, y - 2, 80, 22, ID_FOLDER + i);
+            if (last) Make(s_wnd, "BUTTON", "Add copy...", WS_TABSTOP, 526, y - 2, 86, 22, ID_ADD + (int)(g->def - gameDefs));
+            y += 22;
+            continue;
+        }
+        if (found) {
+            int j;
+            sprintf(label, "%s  (%s", g->def->title, g->source);
+            for (j = i + 1; g->def->kind == GK_HOSTS && j < rows && games[j].def == g->def; j++)
+                if (games[j].state != ST_MISSING && strlen(label) + strlen(games[j].source) + 4 < sizeof label) {
+                    strcat(label, ", ");
+                    strcat(label, games[j].source);
+                }
+            strcat(label, ")");
+        } else strcpy(label, g->def->title);
         c = Make(s_wnd, "BUTTON", label, BS_AUTOCHECKBOX | WS_TABSTOP, 14, y, 420, 18, ID_GAME + i);
         keep = Kept(g);
         if (!usable) EnableWindow(c, FALSE);
@@ -183,7 +211,7 @@ static void Build(void)
         if (last && g->folder[0]) Make(s_wnd, "BUTTON", "Add copy...", WS_TABSTOP, 526, y - 2, 86, 22, ID_ADD + (int)(g->def - gameDefs));
         y += 20;
         if (found) sprintf(where, "%s  -  %s", g->folder, GameStateText(g));
-        else if (g->folder[0]) sprintf(where, "%s  -  %s isn't there any more", g->folder, g->def->file);
+        else if (g->folder[0]) sprintf(where, "%s  -  %s isn't there any more", g->folder, files);
         else strcpy(where, "not found: Set folder... if it's installed somewhere else");
         Make(s_wnd, "STATIC", where, SS_NOPREFIX, 32, y, 580, 16, -1);
         y += 18;
