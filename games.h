@@ -29,7 +29,8 @@ typedef struct {
     int slot;               /* its opnheat.ini folder key (1: folder, 2: folder2...), 0 if detected */
     int state;
     int hosting;            /* the host part is already done */
-    int variant;            /* ut99: 469 (rewrites its master list); unreal: 227 */
+    int variant;            /* ut99: 469 (rewrites its master list); unreal: 227; ut3: 2014, an
+                               unknown UT3.exe that needs Epic's 2014 patch first */
     int partial;            /* ini games: OpnHeat's first master is there, its second isn't yet;
                                hosts: 1 our lines are there, for an old address; 2 THUG Pro's
                                lines only, without reTHAWed's; 3 an older set of both */

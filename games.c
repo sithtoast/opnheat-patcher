@@ -33,6 +33,10 @@
 #define UT3_FROM "u3.epicgames.com"
 #define UT3_TO   "u3.opnheat.net"
 #define UT3_COPIES 5
+/* Names only a UT3.exe without Epic's 2014 patch can hold: that patch swapped GameSpy's login,
+ * list and availability servers for u3.epicgames.com. Steam copies have it; disc copies need
+ * Epic's installer (docs/UT3.md). Its other gamespy.com names are in both, so they say nothing. */
+static const char *ut3GameSpy[] = { "gpcm.gamespy.com", "%s.master.gamespy.com", "%s.available.gamespy.com" };
 /* OpnHeat runs two masters (UTMASTER.md, "Second master"); these games list both, so either keeps
  * them going if the other is down. Their names, with these addresses as markers, are what Inspect
  * and Undo look for: neither of a pair is part of the other. */
@@ -166,6 +170,15 @@ static void Ut3Names(unsigned char *from, unsigned char *to)
     memset(to, 0, sizeof UT3_FROM);
     memcpy(from, UT3_FROM, sizeof UT3_FROM);
     memcpy(to, UT3_TO, sizeof UT3_TO);
+}
+
+/* A UT3.exe from before Epic's 2014 patch, still on GameSpy's servers. */
+static int Ut3PreEpic(const unsigned char *buf, long len)
+{
+    int i;
+    for (i = 0; i < sizeof ut3GameSpy / sizeof *ut3GameSpy; i++)
+        if (PatchCount(buf, len, (const unsigned char *)ut3GameSpy[i], (long)strlen(ut3GameSpy[i]))) return 1;
+    return 0;
 }
 
 /* State of a byte-patched file. */
@@ -603,7 +616,10 @@ static void Inspect(Game *g)
         if (f == INVALID_HANDLE_VALUE) return;
         size = GetFileSize(f, NULL);
         buf = size == 0xFFFFFFFF ? NULL : (unsigned char *)malloc(size ? size : 1);
-        if (buf && ReadFile(f, buf, size, &got, NULL) && got == size) g->state = BytesState(g, buf, (long)size);
+        if (buf && ReadFile(f, buf, size, &got, NULL) && got == size) {
+            g->state = BytesState(g, buf, (long)size);
+            if (g->state == ST_UNKNOWN && !strcmp(g->def->id, "ut3") && Ut3PreEpic(buf, (long)size)) g->variant = 2014;
+        }
         free(buf);
         CloseHandle(f);
         if (!strcmp(g->def->id, "swrc")) {
@@ -648,7 +664,8 @@ const char *GameStateText(const Game *g)
                            : g->partial == 3 ? "set up with older lines: Apply adds the missing ones"
                            : "set up for an old OpnHeat address: Apply updates it";
     case ST_PATCHED:  return g->hosting ? "set up for OpnHeat, hosting too" : "set up for OpnHeat";
-    default:          return "a version OpnHeat Patcher doesn't know: left alone";
+    default:          return g->variant == 2014 ? "needs Epic's 2014 patch first: see below"
+                           : "a version OpnHeat Patcher doesn't know: left alone";
     }
 }
 
@@ -662,7 +679,19 @@ void GameDescribe(const Game *g, int host, char *out, int size)
     out[0] = 0;
     sprintf(line, "%s\r\n", g->def->title);
     Append(out, size, line);
-    if (g->state == ST_UNKNOWN) { Append(out, size, "  Left alone: its file isn't a version this patcher knows.\r\n"); return; }
+    if (g->state == ST_UNKNOWN) {
+        if (g->variant == 2014)
+            Append(out, size, "  Left alone for now: this copy still looks for GameSpy's servers.\r\n");
+        else
+            Append(out, size, "  Left alone: its file isn't a version this patcher knows.\r\n");
+        if (!strcmp(id, "ut3"))
+            Append(out, size,
+                "  Disc copies need Epic's 2014 patch first (Steam copies have it):\r\n"
+                "    1. Update UT3 to 2.1, if it isn't already.\r\n"
+                "    2. Install UT3PatchGS_21.exe: the link is on www.opnheat.net/games/ut3\r\n"
+                "    3. Open OpnHeat Patcher again.\r\n");
+        return;
+    }
     if (g->state == ST_PATCHED && !(host && !g->hosting)) { Append(out, size, "  Already set up. Nothing to do.\r\n"); return; }
     if (g->def->kind == GK_HOSTS) {
         char path[MAX_PATH + 32], name[48];

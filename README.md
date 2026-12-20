@@ -33,6 +33,10 @@ was already in a game's list before the launcher touched it, Undo leaves that li
 that isn't exactly a version the launcher knows is left alone. Steam's "Verify integrity of game
 files" also undoes changes to Steam games' files.
 
+**Unreal Tournament 3 from a disc** needs Epic's 2014 patch first, the one that moved it off
+GameSpy's servers: update to 2.1, then install "Installer 2.1" (`UT3PatchGS_21.exe`) from
+[Unreal Archive](https://unrealarchive.org/unreal-tournament-3/patches-updates/patches/gamespy-patch/index.html), then run OpnHeat Patcher. Steam copies already have it.
+
 ## Using it
 
 Run `opnheat.exe`. It sets up HEAT's `heat://` Join links and opens **Patch games for OpnHeat**:

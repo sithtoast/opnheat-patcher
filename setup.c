@@ -33,14 +33,18 @@ static HFONT s_font, s_fixed;
 static int Ticked(int id) { HWND c = GetDlgItem(s_wnd, id); return c && SendMessage(c, BM_GETCHECK, 0, 0) == BST_CHECKED; }
 static int Host(int i) { return Ticked(ID_HOST + i); }
 
+/* Why any copy that can't be ticked is left alone (first, so it's seen without scrolling), then
+ * what Apply will do to each ticked game. */
 static void Describe(void)
 {
     static char text[12288];
     char one[4096];
-    int i, any = 0;
+    int i, n, any = 0;
     text[0] = 0;
-    for (i = 0; i < rows; i++) {
-        if (!Ticked(ID_GAME + i)) continue;
+    for (n = 0; n < rows * 2; n++) {
+        int left = n < rows;
+        i = n % rows;
+        if (left ? games[i].state != ST_UNKNOWN : !Ticked(ID_GAME + i)) continue;
         GameDescribe(&games[i], Host(i), one, sizeof one);
         if (strlen(text) + strlen(games[i].folder) + strlen(one) + 16 < sizeof text) {
             char *rest = strstr(one, "\r\n");
@@ -55,9 +59,9 @@ static void Describe(void)
             } else strcat(text, one);
             strcat(text, "\r\n");
         }
-        any = 1;
+        if (!left) any = 1;
     }
-    if (!any) strcpy(text, "Tick a game to see exactly what would change.\r\n");
+    if (!any) strcat(text, "Tick a game to see exactly what would change.\r\n");
     else if (strlen(text) + 200 < sizeof text)
         strcat(text, "Steam's \"Verify integrity of game files\" undoes changes to Steam games.\r\n"
                      "Undo selected puts every backup back and removes the lines added.\r\n");
