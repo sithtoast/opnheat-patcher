@@ -147,9 +147,9 @@ static int count(const char *text, const char *needle)
     return n;
 }
 
-/* A stand-in Binaries\UT3.exe: n copies of a name, NUL-terminated, after the gamespy.com name
- * that Epic's patched exe still holds. */
-static void put_ut3(const char *dir, const char *name, int n)
+/* A stand-in copy of UT3: Binaries\UT3.exe with each of the names (NULL-ended list), NUL-terminated,
+ * after a gamespy.com name every version holds; and UTGame\CookedPC\Engine.u of a size. */
+static void put_ut3(const char *dir, const char **names, long engine)
 {
     char p[MAX_PATH * 2];
     FILE *f;
@@ -159,43 +159,107 @@ static void put_ut3(const char *dir, const char *name, int n)
     strcat(p, "\\UT3.exe");
     if ((f = fopen(p, "wb")) == NULL) return;
     fwrite("http://motd.gamespy.com/motd/motd.asp", 1, 38, f);
-    while (n-- > 0) fwrite(name, 1, strlen(name) + 1, f);
+    for (; *names; names++) fwrite(*names, 1, strlen(*names) + 1, f);
+    fclose(f);
+    sprintf(p, "%s\\UTGame", dir);
+    CreateDirectory(p, NULL);
+    strcat(p, "\\CookedPC");
+    CreateDirectory(p, NULL);
+    strcat(p, "\\Engine.u");
+    if ((f = fopen(p, "wb")) == NULL) return;
+    fseek(f, engine - 1, SEEK_SET);
+    fputc(0, f);
     fclose(f);
 }
 
-/* UT3's copies: Steam's or one with Epic's 2014 patch is set up; a disc copy without it is left
- * alone and told what to install. */
+static int same(const char *a, const char *b)
+{
+    static char x[4096], y[4096];
+    FILE *f;
+    size_t n = 0, m = 1;
+    if ((f = fopen(a, "rb")) != NULL) { n = fread(x, 1, sizeof x, f); fclose(f); }
+    if ((f = fopen(b, "rb")) != NULL) { m = fread(y, 1, sizeof y, f); fclose(f); }
+    return n == m && !memcmp(x, y, n);
+}
+
+/* UT3's copies: Epic's 2014 names (Steam's) or a 2.1 disc copy's GameSpy names are set up and come
+ * out the same; an older copy is left alone and told to get 2.1; Epic's names among older game
+ * files get a warning. */
 static void ut3_tests(void)
 {
-    char tmp[MAX_PATH], dir[MAX_PATH * 2], ini[MAX_PATH * 2], out[4096];
+    static const char *epic[] = { "u3.epicgames.com", "u3.epicgames.com", "u3.epicgames.com", "u3.epicgames.com", "u3.epicgames.com", NULL };
+    static const char *disc[] = { "%s.available.gamespy.com", "%s.master.gamespy.com", "gpcm.gamespy.com", "gpsp.gamespy.com", "%s.ms%d.gamespy.com", NULL };
+    static const char *four[] = { "%s.available.gamespy.com", "%s.master.gamespy.com", "gpcm.gamespy.com", "gpsp.gamespy.com", NULL };
+    static const char *other[] = { "gpcm.openspy.net", "gpsp.openspy.net", NULL };
+    const long v21 = 2710258L;
+    char tmp[MAX_PATH], dir[MAX_PATH * 2], ini[MAX_PATH * 2], exe[MAX_PATH * 2], keep[MAX_PATH * 2], backup[MAX_PATH * 2], out[4096];
     Game *g;
     GetTempPath(sizeof tmp, tmp);
     sprintf(ini, "%sopnheat-test.ini", tmp);
     DeleteFile(ini);
     sprintf(dir, "%sopnheat-test-ut3", tmp);
+    sprintf(exe, "%s\\Binaries\\UT3.exe", dir);
+    sprintf(backup, "%s.heat-backup", exe);
+    sprintf(keep, "%sopnheat-test-ut3.keep", tmp);
+    DeleteFile(backup);
 
-    put_ut3(dir, "u3.epicgames.com", 5);
+    put_ut3(dir, epic, v21);
+    CopyFile(exe, keep, FALSE);
     g = row(ini, "ut3", dir);
     check(g && g->state == ST_ORIGINAL && g->variant == 0, "ut3: five Epic names, ready to set up");
+    if (g) GameDescribe(g, 0, out, sizeof out);
+    check(g && strstr(out, "u3.epicgames.com -> u3.opnheat.net") && !strstr(out, "UT3Patch5"), "ut3: says what changes");
     out[0] = 0;
     check(g && GameApply(g, 0, ini, out, sizeof out) == 0, "ut3: applied");
     g = row(ini, "ut3", dir);
-    check(g && g->state == ST_PATCHED, "ut3: set up");
-    check(g && GameUndo(g, ini, out, sizeof out) == 0 && (g = row(ini, "ut3", dir)) != NULL && g->state == ST_ORIGINAL, "ut3: undone");
+    check(g && g->state == ST_PATCHED && g->variant == 0 && same(backup, keep), "ut3: set up, original kept");
 
-    put_ut3(dir, "%s.master.gamespy.com", 1);
+    /* The game is updated over that: the new exe is a disc copy's, and its backup replaces the old. */
+    put_ut3(dir, disc, v21);
+    CopyFile(exe, keep, FALSE);
     g = row(ini, "ut3", dir);
-    check(g && g->state == ST_UNKNOWN && strstr(GameStateText(g), "Epic's 2014 patch") != NULL, "ut3 disc copy: says it needs Epic's patch");
+    check(g && g->state == ST_ORIGINAL && g->variant == UT3_DISC, "ut3 disc copy at 2.1: ready to set up");
     if (g) GameDescribe(g, 0, out, sizeof out);
-    check(g && strstr(out, "UT3PatchGS_21.exe") && strstr(out, "www.opnheat.net/games/ut3"), "ut3 disc copy: says what to install");
-    out[0] = 0;
-    check(g && GameApply(g, 0, ini, out, sizeof out) == 1 && (g = row(ini, "ut3", dir)) != NULL && g->variant == 2014, "ut3 disc copy: left alone");
+    check(g && strstr(out, "%s.ms%d.gamespy.com") && strstr(out, "u3.opnheat.net") && !strstr(out, "UT3Patch5"), "ut3 disc copy: says what changes");
+    check(g && GameApply(g, 0, ini, out, sizeof out) == 0 && (g = row(ini, "ut3", dir)) != NULL && g->state == ST_PATCHED && g->variant == 0, "ut3 disc copy: set up");
+    check(same(backup, keep), "ut3 disc copy: the backup is the updated file");
+    check(g && GameUndo(g, ini, out, sizeof out) == 0 && same(exe, keep) && GetFileAttributes(backup) == 0xFFFFFFFF, "ut3 disc copy: undone exactly");
 
-    put_ut3(dir, "gpcm.openspy.net", 5);
+    put_ut3(dir, disc, 2000000L);
+    g = row(ini, "ut3", dir);
+    check(g && g->state == ST_UNKNOWN && g->variant == UT3_OLD && strstr(GameStateText(g), "2.1 patch first"), "ut3 older than 2.1: says so");
+    if (g) GameDescribe(g, 0, out, sizeof out);
+    check(g && strstr(out, "UT3Patch5.exe") && strstr(out, "www.opnheat.net/games/ut3"), "ut3 older than 2.1: says what to install");
+    out[0] = 0;
+    CopyFile(exe, keep, FALSE);
+    check(g && GameApply(g, 0, ini, out, sizeof out) == 1 && same(exe, keep), "ut3 older than 2.1: left alone");
+
+    put_ut3(dir, four, v21);
+    g = row(ini, "ut3", dir);
+    check(g && g->state == ST_UNKNOWN, "ut3 with a name missing: left alone");
+
+    put_ut3(dir, epic, 2000000L);
+    g = row(ini, "ut3", dir);
+    check(g && g->state == ST_ORIGINAL && g->variant == UT3_MIXED && strstr(GameStateText(g), "doesn't look like 2.1"), "ut3, 2014 exe on older files: warned");
+    if (g) GameDescribe(g, 0, out, sizeof out);
+    check(g && strstr(out, "UT3Patch5.exe") && strstr(out, "u3.epicgames.com -> u3.opnheat.net"), "ut3, 2014 exe on older files: warning and change");
+
+    put_ut3(dir, other, v21);
     g = row(ini, "ut3", dir);
     check(g && g->state == ST_UNKNOWN && g->variant == 0 && strstr(GameStateText(g), "doesn't know"), "ut3, some other patch: not known");
     if (g) GameDescribe(g, 0, out, sizeof out);
-    check(g && strstr(out, "UT3PatchGS_21.exe") != NULL, "ut3, some other patch: Epic's patch suggested");
+    check(g && strstr(out, "UT3Patch5.exe") != NULL, "ut3, some other patch: 2.1 suggested");
+
+    /* Steam's copies are always 2.1: never warned. */
+    sprintf(dir, "%sopnheat-test-steamapps", tmp);
+    CreateDirectory(dir, NULL);
+    strcat(dir, "\\steamapps");
+    CreateDirectory(dir, NULL);
+    strcat(dir, "\\ut3");
+    put_ut3(dir, epic, 2000000L);
+    g = row(ini, "ut3", dir);
+    check(g && g->state == ST_ORIGINAL && g->variant == 0, "ut3 on Steam: no 2.1 warning");
+    DeleteFile(keep);
 }
 
 /* Apply and Undo on real files: both OpnHeat masters added, a copy set up with only the first

@@ -33,7 +33,8 @@ static HFONT s_font, s_fixed;
 static int Ticked(int id) { HWND c = GetDlgItem(s_wnd, id); return c && SendMessage(c, BM_GETCHECK, 0, 0) == BST_CHECKED; }
 static int Host(int i) { return Ticked(ID_HOST + i); }
 
-/* Why any copy that can't be ticked is left alone (first, so it's seen without scrolling), then
+/* Why any copy that can't be ticked is left alone, or is set up but looks wrong (first, so it's
+ * seen without scrolling), then
  * what Apply will do to each ticked game. */
 static void Describe(void)
 {
@@ -44,7 +45,9 @@ static void Describe(void)
     for (n = 0; n < rows * 2; n++) {
         int left = n < rows;
         i = n % rows;
-        if (left ? games[i].state != ST_UNKNOWN : !Ticked(ID_GAME + i)) continue;
+        if (left ? games[i].state != ST_UNKNOWN &&
+                   !(games[i].def->kind == GK_BYTES && games[i].variant == UT3_MIXED && !Ticked(ID_GAME + i))
+                 : !Ticked(ID_GAME + i)) continue;
         GameDescribe(&games[i], Host(i), one, sizeof one);
         if (strlen(text) + strlen(games[i].folder) + strlen(one) + 16 < sizeof text) {
             char *rest = strstr(one, "\r\n");

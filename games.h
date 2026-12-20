@@ -8,6 +8,11 @@
 enum { GK_BYTES, GK_INI, GK_HOSTS };       /* how a game is pointed at OpnHeat */
 enum { ST_MISSING, ST_ORIGINAL, ST_PATCHED, ST_UNKNOWN };
 
+/* A UT3 copy's variant: 0, Epic's 2014 UT3.exe (Steam's, or a disc copy with that patch); DISC, 2.1
+ * without it, set up the same way; OLD, a GameSpy-era UT3.exe that isn't 2.1's, left alone; MIXED,
+ * Epic's 2014 UT3.exe among game files that aren't 2.1's, set up with a warning. */
+enum { UT3_DISC = 1, UT3_OLD, UT3_MIXED };
+
 typedef struct {
     const char *id;         /* opnheat.ini section and command-line name: swrc, ut3, ut2004... */
     const char *title;
@@ -29,8 +34,7 @@ typedef struct {
     int slot;               /* its opnheat.ini folder key (1: folder, 2: folder2...), 0 if detected */
     int state;
     int hosting;            /* the host part is already done */
-    int variant;            /* ut99: 469 (rewrites its master list); unreal: 227; ut3: 2014, an
-                               unknown UT3.exe that needs Epic's 2014 patch first */
+    int variant;            /* ut99: 469 (rewrites its master list); unreal: 227; ut3: below */
     int partial;            /* ini games: OpnHeat's first master is there, its second isn't yet;
                                hosts: 1 our lines are there, for an old address; 2 THUG Pro's
                                lines only, without reTHAWed's; 3 an older set of both */

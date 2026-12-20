@@ -3,8 +3,9 @@
  * Two kinds of change:
  *   - bytes: a server name inside one of the game's files is swapped for OpnHeat's, the same
  *     length or shorter, after copying the file to <name>.heat-backup. Republic Commando's
- *     GameSpyMgr.dll (gamespy.com -> opnheat.net) and UT3's UT3.exe (u3.epicgames.com ->
- *     u3.opnheat.net). A file that isn't exactly the version we know is left alone.
+ *     GameSpyMgr.dll (gamespy.com -> opnheat.net) and UT3's UT3.exe (u3.epicgames.com, or the
+ *     five GameSpy names a disc copy still has, -> u3.opnheat.net). A file that isn't exactly a
+ *     version we know is left alone.
  *   - ini: OpnHeat's master is added to the game's list of masters, after the ones already there,
  *     after copying the ini to <name>.heat-backup once. Undo removes only our lines.
  *   - hosts (THUG Pro and reTHAWed, one row): THUG Pro's updater puts its files back at every
@@ -33,10 +34,15 @@
 #define UT3_FROM "u3.epicgames.com"
 #define UT3_TO   "u3.opnheat.net"
 #define UT3_COPIES 5
-/* Names only a UT3.exe without Epic's 2014 patch can hold: that patch swapped GameSpy's login,
- * list and availability servers for u3.epicgames.com. Steam copies have it; disc copies need
- * Epic's installer (docs/UT3.md). Its other gamespy.com names are in both, so they say nothing. */
-static const char *ut3GameSpy[] = { "gpcm.gamespy.com", "%s.master.gamespy.com", "%s.available.gamespy.com" };
+/* The same five places in 2.1's UT3.exe as Epic's 2.1 patch installs it, which is what disc copies
+ * have. Epic's 2014 patch is exactly these names swapped for UT3_FROM, NUL-padded, and nothing
+ * else (compared byte for byte, docs/UT3.md), so a disc copy doesn't need it: ours go straight in. */
+static const char *ut3GameSpy[UT3_COPIES] = { "%s.available.gamespy.com", "%s.master.gamespy.com",
+    "gpcm.gamespy.com", "gpsp.gamespy.com", "%s.ms%d.gamespy.com" };
+/* How 2.1 is told from older versions: UT3.exe's CRC-32 and the size of a file that patch
+ * replaces, both from the patch itself. The exe has no version resource. */
+#define UT3_21_CRC    0x47E41B06UL
+#define UT3_21_ENGINE 2710258L          /* UTGame\CookedPC\Engine.u */
 /* OpnHeat runs two masters (UTMASTER.md, "Second master"); these games list both, so either keeps
  * them going if the other is down. Their names, with these addresses as markers, are what Inspect
  * and Undo look for: neither of a pair is part of the other. */
@@ -172,13 +178,46 @@ static void Ut3Names(unsigned char *from, unsigned char *to)
     memcpy(to, UT3_TO, sizeof UT3_TO);
 }
 
-/* A UT3.exe from before Epic's 2014 patch, still on GameSpy's servers. */
-static int Ut3PreEpic(const unsigned char *buf, long len)
+/* How many of GameSpy's five names the file has, each exactly once; -1 if any is there twice. */
+static int Ut3GameSpyNames(const unsigned char *buf, long len)
 {
+    int i, n = 0;
+    for (i = 0; i < UT3_COPIES; i++) {
+        long c = PatchCount(buf, len, (const unsigned char *)ut3GameSpy[i], (long)strlen(ut3GameSpy[i]) + 1);
+        if (c > 1) return -1;
+        n += (int)c;
+    }
+    return n;
+}
+
+/* Put OpnHeat's name in the five places, whichever names are there. */
+static void Ut3Set(unsigned char *buf, long len)
+{
+    unsigned char from[sizeof UT3_FROM], to[sizeof UT3_FROM], ours[40];
     int i;
-    for (i = 0; i < sizeof ut3GameSpy / sizeof *ut3GameSpy; i++)
-        if (PatchCount(buf, len, (const unsigned char *)ut3GameSpy[i], (long)strlen(ut3GameSpy[i]))) return 1;
-    return 0;
+    Ut3Names(from, to);
+    PatchReplace(buf, len, from, to, sizeof UT3_FROM);
+    for (i = 0; i < UT3_COPIES; i++) {
+        memset(ours, 0, sizeof ours);
+        strcpy((char *)ours, UT3_TO);
+        PatchReplace(buf, len, (const unsigned char *)ut3GameSpy[i], ours, (long)strlen(ut3GameSpy[i]) + 1);
+    }
+}
+
+static unsigned long Crc32(const unsigned char *buf, long len)
+{
+    static unsigned long table[256];
+    unsigned long c;
+    long i;
+    int k;
+    if (!table[1])
+        for (i = 0; i < 256; i++) {
+            for (c = (unsigned long)i, k = 0; k < 8; k++) c = c & 1 ? c >> 1 ^ 0xEDB88320UL : c >> 1;
+            table[i] = c;
+        }
+    c = 0xFFFFFFFFUL;
+    for (i = 0; i < len; i++) c = table[(c ^ buf[i]) & 255] ^ c >> 8;
+    return c ^ 0xFFFFFFFFUL;
 }
 
 /* State of a byte-patched file. */
@@ -202,8 +241,27 @@ static int BytesState(const Game *g, const unsigned char *buf, long len)
         b = PatchCount(buf, len, to, sizeof UT3_FROM);
         if (a == UT3_COPIES && b == 0) return ST_ORIGINAL;
         if (a == 0 && b == UT3_COPIES) return ST_PATCHED;
+        if (a == 0 && b == 0 && Ut3GameSpyNames(buf, len) == UT3_COPIES) return ST_ORIGINAL;
         return ST_UNKNOWN;
     }
+}
+
+/* Is this copy of UT3 2.1, which is what OpnHeat's servers run? Sets variant, and leaves an older
+ * disc copy alone. The game files are only a hint where the exe is Epic's later one, so that's a
+ * warning, and not for Steam's copies, which are always 2.1. */
+static void Ut3Version(Game *g, const unsigned char *buf, long len)
+{
+    char path[MAX_PATH * 2];
+    HANDLE f;
+    long engine = -1;
+    sprintf(path, "%s\\UTGame\\CookedPC\\Engine.u", g->folder);
+    f = CreateFile(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f != INVALID_HANDLE_VALUE) { engine = (long)GetFileSize(f, NULL); CloseHandle(f); }
+    if (Ut3GameSpyNames(buf, len) > 0) {
+        if (g->state == ST_ORIGINAL && (engine == UT3_21_ENGINE || Crc32(buf, len) == UT3_21_CRC)) g->variant = UT3_DISC;
+        else { g->state = ST_UNKNOWN; g->variant = UT3_OLD; }
+    } else if (g->state != ST_UNKNOWN && engine >= 0 && engine != UT3_21_ENGINE && !StrStrI(g->folder, "\\steamapps\\"))
+        g->variant = UT3_MIXED;
 }
 
 /* ------------------------------------------------------------ ini text */
@@ -618,7 +676,7 @@ static void Inspect(Game *g)
         buf = size == 0xFFFFFFFF ? NULL : (unsigned char *)malloc(size ? size : 1);
         if (buf && ReadFile(f, buf, size, &got, NULL) && got == size) {
             g->state = BytesState(g, buf, (long)size);
-            if (g->state == ST_UNKNOWN && !strcmp(g->def->id, "ut3") && Ut3PreEpic(buf, (long)size)) g->variant = 2014;
+            if (!strcmp(g->def->id, "ut3")) Ut3Version(g, buf, (long)size);
         }
         free(buf);
         CloseHandle(f);
@@ -658,18 +716,24 @@ const char *GameStateText(const Game *g)
 {
     switch (g->state) {
     case ST_MISSING:  return "not found";
-    case ST_ORIGINAL: return !g->partial ? "not set up"
+    case ST_ORIGINAL: return g->variant == UT3_MIXED ? "not set up, and it doesn't look like 2.1: see below"
+                           : !g->partial ? "not set up"
                            : g->def->kind != GK_HOSTS ? "set up for one OpnHeat master: Apply adds the other"
                            : g->partial == 2 ? "set up for THUG Pro only: Apply adds reTHAWed's"
                            : g->partial == 3 ? "set up with older lines: Apply adds the missing ones"
                            : "set up for an old OpnHeat address: Apply updates it";
-    case ST_PATCHED:  return g->hosting ? "set up for OpnHeat, hosting too" : "set up for OpnHeat";
-    default:          return g->variant == 2014 ? "needs Epic's 2014 patch first: see below"
+    case ST_PATCHED:  return g->variant == UT3_MIXED ? "set up for OpnHeat, but it doesn't look like 2.1: see below"
+                           : g->hosting ? "set up for OpnHeat, hosting too" : "set up for OpnHeat";
+    default:          return g->variant == UT3_OLD ? "needs Epic's 2.1 patch first: see below"
                            : "a version OpnHeat Patcher doesn't know: left alone";
     }
 }
 
 /* ------------------------------------------------------------ describe */
+
+static const char ut3Get21[] =
+    "    1. Install Epic's 2.1 patch (UT3Patch5.exe): the link is on www.opnheat.net/games/ut3\r\n"
+    "    2. Open OpnHeat Patcher again.\r\n";
 
 void GameDescribe(const Game *g, int host, char *out, int size)
 {
@@ -680,17 +744,19 @@ void GameDescribe(const Game *g, int host, char *out, int size)
     sprintf(line, "%s\r\n", g->def->title);
     Append(out, size, line);
     if (g->state == ST_UNKNOWN) {
-        if (g->variant == 2014)
-            Append(out, size, "  Left alone for now: this copy still looks for GameSpy's servers.\r\n");
-        else
+        if (strcmp(id, "ut3"))
             Append(out, size, "  Left alone: its file isn't a version this patcher knows.\r\n");
-        if (!strcmp(id, "ut3"))
-            Append(out, size,
-                "  Disc copies need Epic's 2014 patch first (Steam copies have it):\r\n"
-                "    1. Update UT3 to 2.1, if it isn't already.\r\n"
-                "    2. Install UT3PatchGS_21.exe: the link is on www.opnheat.net/games/ut3\r\n"
-                "    3. Open OpnHeat Patcher again.\r\n");
+        else {
+            Append(out, size, g->variant == UT3_OLD
+                ? "  Left alone for now: this copy is older than 2.1, or its UT3.exe has been changed.\r\n"
+                : "  Left alone: its UT3.exe isn't one this patcher knows. Epic's 2.1 patch replaces it.\r\n");
+            Append(out, size, ut3Get21);
+        }
         return;
+    }
+    if (g->variant == UT3_MIXED) {
+        Append(out, size, "  Its game files don't look like 2.1's, so it may not work with 2.1 servers. To fix that:\r\n");
+        Append(out, size, ut3Get21);
     }
     if (g->state == ST_PATCHED && !(host && !g->hosting)) { Append(out, size, "  Already set up. Nothing to do.\r\n"); return; }
     if (g->def->kind == GK_HOSTS) {
@@ -732,8 +798,14 @@ void GameDescribe(const Game *g, int host, char *out, int size)
     } else if (!strcmp(id, "ut3")) {
         Append(out, size,
             "  Copy Binaries\\UT3.exe to UT3.exe.heat-backup (about 28 MB)\r\n"
-            "  In UT3.exe, change 5 copies of one server name (55 bytes):\r\n"
-            "    u3.epicgames.com -> u3.opnheat.net\r\n"
+            "  In UT3.exe, change ");
+        Append(out, size, g->variant == UT3_DISC
+            ? "GameSpy's 5 server names (91 bytes) to u3.opnheat.net:\r\n"
+              "    %s.available.gamespy.com, %s.master.gamespy.com, %s.ms%d.gamespy.com,\r\n"
+              "    gpcm.gamespy.com, gpsp.gamespy.com\r\n"
+            : "5 copies of one server name (55 bytes):\r\n"
+              "    u3.epicgames.com -> u3.opnheat.net\r\n");
+        Append(out, size,
             "  Signing in then uses OpnHeat: any name, and the password opnheat.\r\n"
             "  Servers start with -login=<name> -password=opnheat (the name is what the list shows);\r\n"
             "  on a PC with WSL, Hyper-V or a VPN, add -multihome=<the PC's LAN address>.\r\n");
@@ -1069,11 +1141,7 @@ static int Build(const Game *g, int host, const char *ini, char **out, long *out
             if (!strcmp(g->def->id, "swrc")) {
                 int already;
                 HeatPatch((unsigned char *)t, len, &already);
-            } else {
-                unsigned char from[sizeof UT3_FROM], to[sizeof UT3_FROM];
-                Ut3Names(from, to);
-                PatchReplace((unsigned char *)t, len, from, to, sizeof UT3_FROM);
-            }
+            } else Ut3Set((unsigned char *)t, len);
         } else if (st != ST_PATCHED) {
             free(t);
             Report(report, size, g, "not a version this patcher knows. Nothing changed.");
@@ -1143,7 +1211,10 @@ int GameApply(const Game *g, int host, const char *ini, char *report, int size)
     if (g->def->kind == GK_HOSTS) return HostsChange(g, 1, report, size);
     if (Build(g, host, ini, &buf, &len, &added, report, size)) return 1;
     Paths(g, file, backup);
-    if (!Exists(backup) && !CopyFile(file, backup, TRUE)) {
+    /* A byte game's file that isn't set up is an original, so it replaces any older backup: the
+     * game may have been updated since (UT3's 2.1 patch puts in a new UT3.exe). */
+    if (g->def->kind == GK_BYTES && g->state == ST_ORIGINAL ? !CopyFile(file, backup, FALSE)
+                                                            : !Exists(backup) && !CopyFile(file, backup, TRUE)) {
         free(buf);
         Report(report, size, g, "can't make the backup (is the folder read-only?). Nothing changed.");
         return 1;
