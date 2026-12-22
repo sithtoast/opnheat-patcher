@@ -10,7 +10,8 @@ enum { ST_MISSING, ST_ORIGINAL, ST_PATCHED, ST_UNKNOWN };
 
 /* A UT3 copy's variant: 0, Epic's 2014 UT3.exe (Steam's, or a disc copy with that patch); DISC, 2.1
  * without it, set up the same way; OLD, a GameSpy-era UT3.exe that isn't 2.1's, left alone; MIXED,
- * Epic's 2014 UT3.exe among game files that aren't 2.1's, set up with a warning. */
+ * Epic's 2014 UT3.exe (or one another patch changed) among game files that aren't 2.1's, set up
+ * with a warning. */
 enum { UT3_DISC = 1, UT3_OLD, UT3_MIXED };
 
 typedef struct {
@@ -38,6 +39,9 @@ typedef struct {
     int partial;            /* ini games: OpnHeat's first master is there, its second isn't yet;
                                hosts: 1 our lines are there, for an old address; 2 THUG Pro's
                                lines only, without reTHAWed's; 3 an older set of both */
+    int edited;             /* ut3: 2.1's UT3.exe, but another patch changed its five server names:
+                               how many bytes ours change, or 0 */
+    char was[5][40];        /* ...and those names */
 } Game;
 
 extern const GameDef gameDefs[];

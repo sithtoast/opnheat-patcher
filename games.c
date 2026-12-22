@@ -3,9 +3,9 @@
  * Two kinds of change:
  *   - bytes: a server name inside one of the game's files is swapped for OpnHeat's, the same
  *     length or shorter, after copying the file to <name>.heat-backup. Republic Commando's
- *     GameSpyMgr.dll (gamespy.com -> opnheat.net) and UT3's UT3.exe (u3.epicgames.com, or the
- *     five GameSpy names a disc copy still has, -> u3.opnheat.net). A file that isn't exactly a
- *     version we know is left alone.
+ *     GameSpyMgr.dll (gamespy.com -> opnheat.net) and UT3's UT3.exe (u3.epicgames.com, the five
+ *     GameSpy names a disc copy still has, or whatever another patch put in those five places, ->
+ *     u3.opnheat.net). A file that isn't exactly a version we know is left alone.
  *   - ini: OpnHeat's master is added to the game's list of masters, after the ones already there,
  *     after copying the ini to <name>.heat-backup once. Undo removes only our lines.
  *   - hosts (THUG Pro and reTHAWed, one row): THUG Pro's updater puts its files back at every
@@ -43,6 +43,13 @@ static const char *ut3GameSpy[UT3_COPIES] = { "%s.available.gamespy.com", "%s.ma
  * replaces, both from the patch itself. The exe has no version resource. */
 #define UT3_21_CRC    0x47E41B06UL
 #define UT3_21_ENGINE 2710258L          /* UTGame\CookedPC\Engine.u */
+/* The five places themselves, each up to the next data after it. With them read as zeros, 2.1's
+ * UT3.exe and Epic's 2014 one have this same CRC-32, so a file that has it too is 2.1 with other
+ * names there, as a patch for another service (OpenSpy's, say) would leave it. */
+#define UT3_21_SIZE   28505368L
+#define UT3_21_REST   0xA57F0048UL
+static const struct { long at, len; } ut3Slot[UT3_COPIES] = {
+    { 0x1927DB8L, 28 }, { 0x1929634L, 24 }, { 0x192A738L, 64 }, { 0x192AE70L, 64 }, { 0x192E18CL, 20 } };
 /* OpnHeat runs two masters (UTMASTER.md, "Second master"); these games list both, so either keeps
  * them going if the other is down. Their names, with these addresses as markers, are what Inspect
  * and Undo look for: neither of a pair is part of the other. */
@@ -190,24 +197,11 @@ static int Ut3GameSpyNames(const unsigned char *buf, long len)
     return n;
 }
 
-/* Put OpnHeat's name in the five places, whichever names are there. */
-static void Ut3Set(unsigned char *buf, long len)
-{
-    unsigned char from[sizeof UT3_FROM], to[sizeof UT3_FROM], ours[40];
-    int i;
-    Ut3Names(from, to);
-    PatchReplace(buf, len, from, to, sizeof UT3_FROM);
-    for (i = 0; i < UT3_COPIES; i++) {
-        memset(ours, 0, sizeof ours);
-        strcpy((char *)ours, UT3_TO);
-        PatchReplace(buf, len, (const unsigned char *)ut3GameSpy[i], ours, (long)strlen(ut3GameSpy[i]) + 1);
-    }
-}
-
-static unsigned long Crc32(const unsigned char *buf, long len)
+/* CRC-32 of more data (NULL: that many zeros), carrying on from c, which starts at 0. */
+static unsigned long Crc32(unsigned long c, const unsigned char *buf, long len)
 {
     static unsigned long table[256];
-    unsigned long c;
+    unsigned long start = c;
     long i;
     int k;
     if (!table[1])
@@ -215,9 +209,41 @@ static unsigned long Crc32(const unsigned char *buf, long len)
             for (c = (unsigned long)i, k = 0; k < 8; k++) c = c & 1 ? c >> 1 ^ 0xEDB88320UL : c >> 1;
             table[i] = c;
         }
-    c = 0xFFFFFFFFUL;
-    for (i = 0; i < len; i++) c = table[(c ^ buf[i]) & 255] ^ c >> 8;
+    c = start ^ 0xFFFFFFFFUL;
+    for (i = 0; i < len; i++) c = table[(c ^ (buf ? buf[i] : 0)) & 255] ^ c >> 8;
     return c ^ 0xFFFFFFFFUL;
+}
+
+/* Is this 2.1's UT3.exe in everything but the five names? */
+static int Ut3Is21(const unsigned char *buf, long len)
+{
+    unsigned long c = 0;
+    long at = 0;
+    int i;
+    if (len != UT3_21_SIZE) return 0;
+    for (i = 0; i < UT3_COPIES; i++) {
+        c = Crc32(c, buf + at, ut3Slot[i].at - at);
+        c = Crc32(c, NULL, ut3Slot[i].len);
+        at = ut3Slot[i].at + ut3Slot[i].len;
+    }
+    return Crc32(c, buf + at, len - at) == UT3_21_REST;
+}
+
+/* Put OpnHeat's name in the five places, whichever names are there. */
+static void Ut3Set(unsigned char *buf, long len)
+{
+    unsigned char from[sizeof UT3_FROM], to[sizeof UT3_FROM], ours[64];
+    int i;
+    memset(ours, 0, sizeof ours);
+    strcpy((char *)ours, UT3_TO);
+    if (Ut3Is21(buf, len)) {
+        for (i = 0; i < UT3_COPIES; i++) memcpy(buf + ut3Slot[i].at, ours, ut3Slot[i].len);
+        return;
+    }
+    Ut3Names(from, to);
+    PatchReplace(buf, len, from, to, sizeof UT3_FROM);
+    for (i = 0; i < UT3_COPIES; i++)
+        PatchReplace(buf, len, (const unsigned char *)ut3GameSpy[i], ours, (long)strlen(ut3GameSpy[i]) + 1);
 }
 
 /* State of a byte-patched file. */
@@ -242,23 +268,46 @@ static int BytesState(const Game *g, const unsigned char *buf, long len)
         if (a == UT3_COPIES && b == 0) return ST_ORIGINAL;
         if (a == 0 && b == UT3_COPIES) return ST_PATCHED;
         if (a == 0 && b == 0 && Ut3GameSpyNames(buf, len) == UT3_COPIES) return ST_ORIGINAL;
-        return ST_UNKNOWN;
+        return Ut3Is21(buf, len) ? ST_ORIGINAL : ST_UNKNOWN;
+    }
+}
+
+/* The names another patch put in 2.1's UT3.exe, as the window shows them, and how many bytes ours
+ * change. */
+static void Ut3Edited(Game *g, const unsigned char *buf)
+{
+    char ours[64];
+    int i;
+    long k;
+    memset(ours, 0, sizeof ours);
+    strcpy(ours, UT3_TO);
+    for (i = 0; i < UT3_COPIES; i++) {
+        const unsigned char *at = buf + ut3Slot[i].at;
+        for (k = 0; k < ut3Slot[i].len; k++) if (at[k] != (unsigned char)ours[k]) g->edited++;
+        for (k = 0; k < ut3Slot[i].len && k < (long)sizeof g->was[i] - 1 && at[k]; k++)
+            g->was[i][k] = at[k] >= 32 && at[k] < 127 ? (char)at[k] : '?';
+        g->was[i][k] = 0;
     }
 }
 
 /* Is this copy of UT3 2.1, which is what OpnHeat's servers run? Sets variant, and leaves an older
- * disc copy alone. The game files are only a hint where the exe is Epic's later one, so that's a
- * warning, and not for Steam's copies, which are always 2.1. */
+ * disc copy alone. The game files are only a hint where the exe is Epic's later one or another
+ * patch's (both patches replace just the exe), so that's a warning, and not for Steam's copies,
+ * which are always 2.1. */
 static void Ut3Version(Game *g, const unsigned char *buf, long len)
 {
     char path[MAX_PATH * 2];
+    unsigned char epic[sizeof UT3_FROM], to[sizeof UT3_FROM];
     HANDLE f;
     long engine = -1;
+    int spy = Ut3GameSpyNames(buf, len);
+    Ut3Names(epic, to);
+    if (g->state == ST_ORIGINAL && spy != UT3_COPIES && PatchCount(buf, len, epic, sizeof epic) != UT3_COPIES) Ut3Edited(g, buf);
     sprintf(path, "%s\\UTGame\\CookedPC\\Engine.u", g->folder);
     f = CreateFile(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (f != INVALID_HANDLE_VALUE) { engine = (long)GetFileSize(f, NULL); CloseHandle(f); }
-    if (Ut3GameSpyNames(buf, len) > 0) {
-        if (g->state == ST_ORIGINAL && (engine == UT3_21_ENGINE || Crc32(buf, len) == UT3_21_CRC)) g->variant = UT3_DISC;
+    if (spy > 0 && !g->edited) {
+        if (g->state == ST_ORIGINAL && (engine == UT3_21_ENGINE || Crc32(0, buf, len) == UT3_21_CRC)) g->variant = UT3_DISC;
         else { g->state = ST_UNKNOWN; g->variant = UT3_OLD; }
     } else if (g->state != ST_UNKNOWN && engine >= 0 && engine != UT3_21_ENGINE && !StrStrI(g->folder, "\\steamapps\\"))
         g->variant = UT3_MIXED;
@@ -717,6 +766,7 @@ const char *GameStateText(const Game *g)
     switch (g->state) {
     case ST_MISSING:  return "not found";
     case ST_ORIGINAL: return g->variant == UT3_MIXED ? "not set up, and it doesn't look like 2.1: see below"
+                           : g->edited ? "not set up (another patch changed its server names)"
                            : !g->partial ? "not set up"
                            : g->def->kind != GK_HOSTS ? "set up for one OpnHeat master: Apply adds the other"
                            : g->partial == 2 ? "set up for THUG Pro only: Apply adds reTHAWed's"
@@ -799,7 +849,16 @@ void GameDescribe(const Game *g, int host, char *out, int size)
         Append(out, size,
             "  Copy Binaries\\UT3.exe to UT3.exe.heat-backup (about 28 MB)\r\n"
             "  In UT3.exe, change ");
-        Append(out, size, g->variant == UT3_DISC
+        if (g->edited) {
+            int i;
+            sprintf(line, "the 5 server names another patch put there (%d bytes) to u3.opnheat.net:\r\n", g->edited);
+            Append(out, size, line);
+            for (i = 0; i < UT3_COPIES; i++) {
+                sprintf(line, "    %s\r\n", g->was[i][0] ? g->was[i] : "(empty)");
+                Append(out, size, line);
+            }
+            Append(out, size, "  The rest of it is exactly 2.1's. Undo puts this same file back, with those names.\r\n");
+        } else Append(out, size, g->variant == UT3_DISC
             ? "GameSpy's 5 server names (91 bytes) to u3.opnheat.net:\r\n"
               "    %s.available.gamespy.com, %s.master.gamespy.com, %s.ms%d.gamespy.com,\r\n"
               "    gpcm.gamespy.com, gpsp.gamespy.com\r\n"

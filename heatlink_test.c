@@ -172,14 +172,56 @@ static void put_ut3(const char *dir, const char **names, long engine)
     fclose(f);
 }
 
+/* A stand-in for 2.1's UT3.exe with other names in its five places: the real size, filler, and four
+ * bytes at the end that give it the checksum 2.1's has with those places read as zeros. With
+ * altered set, one byte elsewhere differs. */
+static void put_ut3_21(const char *exe, const char **names, int altered)
+{
+    static const struct { long at, len; } slot[5] = { { 0x1927DB8L, 28 }, { 0x1929634L, 24 }, { 0x192A738L, 64 }, { 0x192AE70L, 64 }, { 0x192E18CL, 20 } };
+    const long size = 28505368L;
+    unsigned long c = 0xFFFFFFFFUL, want = 0xA57F0048UL ^ 0xFFFFFFFFUL, table[256];
+    unsigned char *b = (unsigned char *)malloc(size);
+    long i;
+    int k;
+    FILE *f;
+    check(b != NULL, "memory for a stand-in UT3.exe");
+    if (!b) return;
+    for (i = 0; i < 256; i++) {
+        for (table[i] = (unsigned long)i, k = 0; k < 8; k++) table[i] = table[i] & 1 ? table[i] >> 1 ^ 0xEDB88320UL : table[i] >> 1;
+    }
+    for (i = 0; i < size; i++) b[i] = (unsigned char)(i * 7 >> 3);
+    for (k = 0; k < 5; k++) memset(b + slot[k].at, 0, slot[k].len);
+    for (i = 0; i < size - 4; i++) c = table[(c ^ b[i]) & 255] ^ c >> 8;
+    for (k = 0; k < 32; k++) want = want & 0x80000000UL ? (want ^ 0xEDB88320UL) << 1 | 1 : want << 1;
+    for (k = 0; k < 4; k++) b[size - 4 + k] = (unsigned char)((c ^ want) >> k * 8);
+    for (k = 0; k < 5; k++) strcpy((char *)b + slot[k].at, names[k]);
+    if (altered) b[0x500000L] ^= 1;
+    if ((f = fopen(exe, "wb")) != NULL) { fwrite(b, 1, size, f); fclose(f); }
+    free(b);
+}
+
+/* How many bytes two files differ in; -1 if either is missing or their sizes differ. */
+static long differ(const char *a, const char *b)
+{
+    static char x[16384], y[16384];
+    FILE *f = fopen(a, "rb"), *g = fopen(b, "rb");
+    long d = f && g ? 0 : -1;
+    size_t n, m, i;
+    while (d >= 0) {
+        n = fread(x, 1, sizeof x, f);
+        m = fread(y, 1, sizeof y, g);
+        if (n != m) { d = -1; break; }
+        if (!n) break;
+        for (i = 0; i < n; i++) if (x[i] != y[i]) d++;
+    }
+    if (f) fclose(f);
+    if (g) fclose(g);
+    return d;
+}
+
 static int same(const char *a, const char *b)
 {
-    static char x[4096], y[4096];
-    FILE *f;
-    size_t n = 0, m = 1;
-    if ((f = fopen(a, "rb")) != NULL) { n = fread(x, 1, sizeof x, f); fclose(f); }
-    if ((f = fopen(b, "rb")) != NULL) { m = fread(y, 1, sizeof y, f); fclose(f); }
-    return n == m && !memcmp(x, y, n);
+    return differ(a, b) == 0;
 }
 
 /* UT3's copies: Epic's 2014 names (Steam's) or a 2.1 disc copy's GameSpy names are set up and come
@@ -249,6 +291,51 @@ static void ut3_tests(void)
     check(g && g->state == ST_UNKNOWN && g->variant == 0 && strstr(GameStateText(g), "doesn't know"), "ut3, some other patch: not known");
     if (g) GameDescribe(g, 0, out, sizeof out);
     check(g && strstr(out, "UT3Patch5.exe") != NULL, "ut3, some other patch: 2.1 suggested");
+
+    /* 2.1's exe, changed for another service in just those five places: set up, whatever the names. */
+    {
+        static const char *spy[] = { "%s.available.openspy.net", "%s.master.openspy.net", "gpcm.openspy.net", "gpsp.openspy.net", "%s.ms%d.openspy.net" };
+        static const char *mix[] = { "%s.available.gamespy.com", "", "gpcm.example.org", "u3.epicgames.com", "%s.ms%d.gamespy.com" };
+        static const char *ours[] = { "u3.opnheat.net", "u3.opnheat.net", "u3.opnheat.net", "u3.opnheat.net", "u3.opnheat.net" };
+        char want[MAX_PATH * 2], bytes[32];
+        sprintf(want, "%sopnheat-test-ut3.want", tmp);
+        put_ut3(dir, other, v21);
+        put_ut3_21(want, ours, 0);
+        put_ut3_21(exe, spy, 0);
+        CopyFile(exe, keep, FALSE);
+        g = row(ini, "ut3", dir);
+        check(g && g->state == ST_ORIGINAL && g->variant == 0 && g->edited == differ(exe, want) && strstr(GameStateText(g), "another patch"), "ut3 changed for OpenSpy: ready to set up");
+        if (g) { GameDescribe(g, 0, out, sizeof out); sprintf(bytes, "(%d bytes)", g->edited); }
+        check(g && strstr(out, "    %s.ms%d.openspy.net\r\n") && strstr(out, "    gpcm.openspy.net\r\n") && strstr(out, bytes) && !strstr(out, "UT3Patch5"), "ut3 changed for OpenSpy: names and bytes shown");
+        out[0] = 0;
+        check(g && GameApply(g, 0, ini, out, sizeof out) == 0 && same(exe, want) && same(backup, keep), "ut3 changed for OpenSpy: same result as any 2.1, backup kept");
+        g = row(ini, "ut3", dir);
+        check(g && g->state == ST_PATCHED && g->variant == 0 && !g->edited, "ut3 changed for OpenSpy: set up");
+        check(g && GameUndo(g, ini, out, sizeof out) == 0 && same(exe, keep), "ut3 changed for OpenSpy: undone exactly");
+
+        put_ut3_21(exe, mix, 0);
+        g = row(ini, "ut3", dir);
+        check(g && g->state == ST_ORIGINAL && g->variant == 0 && g->edited > 0, "ut3 with a mix of names: ready to set up");
+        if (g) GameDescribe(g, 0, out, sizeof out);
+        check(g && strstr(out, "    (empty)\r\n"), "ut3 with a mix of names: an empty one shown");
+        check(g && GameApply(g, 0, ini, out, sizeof out) == 0 && same(exe, want), "ut3 with a mix of names: set up");
+
+        put_ut3_21(exe, spy, 1);
+        CopyFile(exe, keep, FALSE);
+        g = row(ini, "ut3", dir);
+        check(g && g->state == ST_UNKNOWN && !g->edited, "ut3 changed elsewhere too: not known");
+        check(g && GameApply(g, 0, ini, out, sizeof out) == 1 && same(exe, keep), "ut3 changed elsewhere too: left alone");
+
+        put_ut3(dir, other, 2000000L);
+        put_ut3_21(exe, spy, 0);
+        g = row(ini, "ut3", dir);
+        check(g && g->state == ST_ORIGINAL && g->variant == UT3_MIXED && g->edited > 0, "ut3 changed for OpenSpy, on older files: warned");
+        if (g) GameDescribe(g, 0, out, sizeof out);
+        check(g && strstr(out, "UT3Patch5.exe") && strstr(out, "gpcm.openspy.net"), "ut3 changed for OpenSpy, on older files: warning and change");
+        DeleteFile(want);
+        DeleteFile(exe);
+        DeleteFile(backup);
+    }
 
     /* Steam's copies are always 2.1: never warned. */
     sprintf(dir, "%sopnheat-test-steamapps", tmp);
