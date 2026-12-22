@@ -172,14 +172,15 @@ static void put_ut3(const char *dir, const char **names, long engine)
     fclose(f);
 }
 
-/* A stand-in for 2.1's UT3.exe with other names in its five places: the real size, filler, and four
- * bytes at the end that give it the checksum 2.1's has with those places read as zeros. With
- * altered set, one byte elsewhere differs. */
-static void put_ut3_21(const char *exe, const char **names, int altered)
+/* A stand-in for 2.1's UT3.exe with other names in its five places and web in its eight web
+ * addresses: the real size, filler, and four bytes at the end that give it the checksum 2.1's has
+ * with those places read as zeros. With altered set, one byte elsewhere differs. */
+static void put_ut3_21(const char *exe, const char **names, const char *web, int altered)
 {
     static const struct { long at, len; } slot[5] = { { 0x1927DB8L, 28 }, { 0x1929634L, 24 }, { 0x192A738L, 64 }, { 0x192AE70L, 64 }, { 0x192E18CL, 20 } };
+    static const long webs[8] = { 0x173D347L, 0x173D3FEL, 0x1927397L, 0x1927AE6L, 0x1927CAFL, 0x1927E34L, 0x1927E9CL, 0x1927F14L };
     const long size = 28505368L;
-    unsigned long c = 0xFFFFFFFFUL, want = 0xA57F0048UL ^ 0xFFFFFFFFUL, table[256];
+    unsigned long c = 0xFFFFFFFFUL, want = 0x352BBF5AUL ^ 0xFFFFFFFFUL, table[256];
     unsigned char *b = (unsigned char *)malloc(size);
     long i;
     int k;
@@ -191,10 +192,12 @@ static void put_ut3_21(const char *exe, const char **names, int altered)
     }
     for (i = 0; i < size; i++) b[i] = (unsigned char)(i * 7 >> 3);
     for (k = 0; k < 5; k++) memset(b + slot[k].at, 0, slot[k].len);
+    for (k = 0; k < 8; k++) memset(b + webs[k], 0, 11);
     for (i = 0; i < size - 4; i++) c = table[(c ^ b[i]) & 255] ^ c >> 8;
     for (k = 0; k < 32; k++) want = want & 0x80000000UL ? (want ^ 0xEDB88320UL) << 1 | 1 : want << 1;
     for (k = 0; k < 4; k++) b[size - 4 + k] = (unsigned char)((c ^ want) >> k * 8);
     for (k = 0; k < 5; k++) strcpy((char *)b + slot[k].at, names[k]);
+    for (k = 0; k < 8; k++) memcpy(b + webs[k], web, 11);
     if (altered) b[0x500000L] ^= 1;
     if ((f = fopen(exe, "wb")) != NULL) { fwrite(b, 1, size, f); fclose(f); }
     free(b);
@@ -292,7 +295,7 @@ static void ut3_tests(void)
     if (g) GameDescribe(g, 0, out, sizeof out);
     check(g && strstr(out, "UT3Patch5.exe") != NULL, "ut3, some other patch: 2.1 suggested");
 
-    /* 2.1's exe, changed for another service in just those five places: set up, whatever the names. */
+    /* 2.1's exe, changed for another service in just those places (OpenSpy's patch: all 13): set up. */
     {
         static const char *spy[] = { "%s.available.openspy.net", "%s.master.openspy.net", "gpcm.openspy.net", "gpsp.openspy.net", "%s.ms%d.openspy.net" };
         static const char *mix[] = { "%s.available.gamespy.com", "", "gpcm.example.org", "u3.epicgames.com", "%s.ms%d.gamespy.com" };
@@ -300,34 +303,34 @@ static void ut3_tests(void)
         char want[MAX_PATH * 2], bytes[32];
         sprintf(want, "%sopnheat-test-ut3.want", tmp);
         put_ut3(dir, other, v21);
-        put_ut3_21(want, ours, 0);
-        put_ut3_21(exe, spy, 0);
+        put_ut3_21(want, ours, "gamespy.com", 0);
+        put_ut3_21(exe, spy, "openspy.net", 0);
         CopyFile(exe, keep, FALSE);
         g = row(ini, "ut3", dir);
-        check(g && g->state == ST_ORIGINAL && g->variant == 0 && g->edited == differ(exe, want) && strstr(GameStateText(g), "another patch"), "ut3 changed for OpenSpy: ready to set up");
+        check(g && g->state == ST_ORIGINAL && g->variant == 0 && g->edited == differ(exe, want) && g->web == 8 && strstr(GameStateText(g), "another patch"), "ut3 changed for OpenSpy: ready to set up");
         if (g) { GameDescribe(g, 0, out, sizeof out); sprintf(bytes, "(%d bytes)", g->edited); }
-        check(g && strstr(out, "    %s.ms%d.openspy.net\r\n") && strstr(out, "    gpcm.openspy.net\r\n") && strstr(out, bytes) && !strstr(out, "UT3Patch5"), "ut3 changed for OpenSpy: names and bytes shown");
+        check(g && strstr(out, "    %s.ms%d.openspy.net\r\n") && strstr(out, "    gpcm.openspy.net\r\n") && strstr(out, bytes) && strstr(out, "in 8 web addresses") && !strstr(out, "UT3Patch5"), "ut3 changed for OpenSpy: names and bytes shown");
         out[0] = 0;
         check(g && GameApply(g, 0, ini, out, sizeof out) == 0 && same(exe, want) && same(backup, keep), "ut3 changed for OpenSpy: same result as any 2.1, backup kept");
         g = row(ini, "ut3", dir);
         check(g && g->state == ST_PATCHED && g->variant == 0 && !g->edited, "ut3 changed for OpenSpy: set up");
         check(g && GameUndo(g, ini, out, sizeof out) == 0 && same(exe, keep), "ut3 changed for OpenSpy: undone exactly");
 
-        put_ut3_21(exe, mix, 0);
+        put_ut3_21(exe, mix, "gamespy.com", 0);
         g = row(ini, "ut3", dir);
         check(g && g->state == ST_ORIGINAL && g->variant == 0 && g->edited > 0, "ut3 with a mix of names: ready to set up");
         if (g) GameDescribe(g, 0, out, sizeof out);
-        check(g && strstr(out, "    (empty)\r\n"), "ut3 with a mix of names: an empty one shown");
+        check(g && strstr(out, "    (empty)\r\n") && !strstr(out, "web address"), "ut3 with a mix of names: an empty one shown");
         check(g && GameApply(g, 0, ini, out, sizeof out) == 0 && same(exe, want), "ut3 with a mix of names: set up");
 
-        put_ut3_21(exe, spy, 1);
+        put_ut3_21(exe, spy, "openspy.net", 1);
         CopyFile(exe, keep, FALSE);
         g = row(ini, "ut3", dir);
         check(g && g->state == ST_UNKNOWN && !g->edited, "ut3 changed elsewhere too: not known");
         check(g && GameApply(g, 0, ini, out, sizeof out) == 1 && same(exe, keep), "ut3 changed elsewhere too: left alone");
 
         put_ut3(dir, other, 2000000L);
-        put_ut3_21(exe, spy, 0);
+        put_ut3_21(exe, spy, "openspy.net", 0);
         g = row(ini, "ut3", dir);
         check(g && g->state == ST_ORIGINAL && g->variant == UT3_MIXED && g->edited > 0, "ut3 changed for OpenSpy, on older files: warned");
         if (g) GameDescribe(g, 0, out, sizeof out);

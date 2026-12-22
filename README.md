@@ -20,7 +20,7 @@ Runs on Windows 95 and every later Windows. One small exe, no installer: `opnhea
 |---|---|---|
 | Star Wars: Republic Commando | In `GameData\System\GameSpyMgr.dll`, 3 server names, 30 bytes: `%s.available.gamespy.com`, `%s.master.gamespy.com` and `%s.ms%d.gamespy.com` become `….opnheat.net`. The in-game server list then shows OpnHeat's servers. | the backup `GameSpyMgr.dll.heat-backup` |
 | …and to host servers | `AdvertiseServer=2` under `[IpDrv.MasterServerUplink]` in `GameData\System\System.ini` | the old value |
-| Unreal Tournament 3 | In `Binaries\UT3.exe`, 5 copies of `u3.epicgames.com` become `u3.opnheat.net` (55 bytes); in a disc copy on 2.1, GameSpy's 5 names do instead (91 bytes); in a 2.1 copy patched for another service, such as OpenSpy, whatever names that patch put in the same 5 places do. Signing in then uses OpnHeat: any name, and the password `opnheat`. | the backup `UT3.exe.heat-backup` |
+| Unreal Tournament 3 | In `Binaries\UT3.exe`, 5 copies of `u3.epicgames.com` become `u3.opnheat.net` (55 bytes); in a disc copy on 2.1, GameSpy's 5 names do instead (91 bytes); in a 2.1 copy patched for another service, such as OpenSpy, whatever names that patch put in the same 5 places do, and up to 8 web addresses it changed go back to `gamespy.com`. Signing in then uses OpnHeat: any name, and the password `opnheat`. | the backup `UT3.exe.heat-backup` |
 | Unreal Tournament 2004 / 2003 | `MasterServerList=(Address="utmaster.opnheat.net",Port=28902)` and the same for `utmaster2.opnheat.net` (OpnHeat runs two masters, so either keeps the list going) added under `[IpDrv.MasterServerLink]` in `System\UT2004.ini` / `UT2003.ini`, after the masters already listed | the lines it added removed |
 | Unreal Tournament (UT99) | `ListFactories[n]=UBrowser.UBrowserGSpyFact,MasterServerAddress=master.opnheat.net,MasterServerTCPPort=28900,GameName=ut` and the same for `master2.opnheat.net` under `[UBrowserAll]` in `System\UnrealTournament.ini`, at the first free indexes (the browser stops at a gap) | the lines it added removed |
 | …with OldUnreal's patch 469 | also `bKeepMasterServer=True` under `[UBrowser.UBrowserMainClientWindow]`; otherwise 469 replaces the list from OldUnreal's online list at every start | the old value |
@@ -38,9 +38,9 @@ leaves it alone and says so: install Epic's 2.1 patch (`UT3Patch5.exe`) from
 [Unreal Archive](https://unrealarchive.org/unreal-tournament-3/patches-updates/patches/patch-5-21/index.html), then run OpnHeat Patcher again. It doesn't
 need Epic's 2014 patch: that one only swapped the same five names. Steam copies are always 2.1.
 
-**A copy patched for OpenSpy** can be set up as it is, if that patch changed only the five server
-names: the window lists the names it found. If anything else in `UT3.exe` was changed, it's left
-alone; put your original `UT3.exe` back or install the 2.1 patch, then run OpnHeat Patcher again.
+**A copy patched for OpenSpy** can be set up as it is: the window lists the names it found. If anything
+besides server names and web addresses was changed in `UT3.exe`, it's left alone; put your
+original `UT3.exe` back or install the 2.1 patch, then run OpnHeat Patcher again.
 
 ## Using it
 

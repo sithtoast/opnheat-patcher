@@ -40,7 +40,8 @@ typedef struct {
                                hosts: 1 our lines are there, for an old address; 2 THUG Pro's
                                lines only, without reTHAWed's; 3 an older set of both */
     int edited;             /* ut3: 2.1's UT3.exe, but another patch changed its five server names:
-                               how many bytes ours change, or 0 */
+                               how many bytes setting it up changes, or 0 */
+    int web;                /* ...how many web addresses that patch changed too, put back */
     char was[5][40];        /* ...and those names */
 } Game;
 

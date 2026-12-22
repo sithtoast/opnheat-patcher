@@ -43,13 +43,19 @@ static const char *ut3GameSpy[UT3_COPIES] = { "%s.available.gamespy.com", "%s.ma
  * replaces, both from the patch itself. The exe has no version resource. */
 #define UT3_21_CRC    0x47E41B06UL
 #define UT3_21_ENGINE 2710258L          /* UTGame\CookedPC\Engine.u */
-/* The five places themselves, each up to the next data after it. With them read as zeros, 2.1's
- * UT3.exe and Epic's 2014 one have this same CRC-32, so a file that has it too is 2.1 with other
- * names there, as a patch for another service (OpenSpy's, say) would leave it. */
+/* The five places themselves, each up to the next data after it, and eight web addresses (stats,
+ * storage, login and news services) whose "gamespy.com" OpenSpy's patch changed as well. With all
+ * of them read as zeros, 2.1's UT3.exe and Epic's 2014 one have this same CRC-32, so a file that
+ * has it too is 2.1 with other names there, as a patch for another service leaves it. */
 #define UT3_21_SIZE   28505368L
-#define UT3_21_REST   0xA57F0048UL
-static const struct { long at, len; } ut3Slot[UT3_COPIES] = {
-    { 0x1927DB8L, 28 }, { 0x1929634L, 24 }, { 0x192A738L, 64 }, { 0x192AE70L, 64 }, { 0x192E18CL, 20 } };
+#define UT3_21_REST   0x352BBF5AUL
+#define UT3_PLACES    13
+#define UT3_WEB       "gamespy.com"
+static const struct { long at, len; int web; } ut3Place[UT3_PLACES] = {
+    { 0x173D347L, 11, 1 }, { 0x173D3FEL, 11, 1 }, { 0x1927397L, 11, 1 }, { 0x1927AE6L, 11, 1 },
+    { 0x1927CAFL, 11, 1 }, { 0x1927DB8L, 28, 0 }, { 0x1927E34L, 11, 1 }, { 0x1927E9CL, 11, 1 },
+    { 0x1927F14L, 11, 1 }, { 0x1929634L, 24, 0 }, { 0x192A738L, 64, 0 }, { 0x192AE70L, 64, 0 },
+    { 0x192E18CL, 20, 0 } };
 /* OpnHeat runs two masters (UTMASTER.md, "Second master"); these games list both, so either keeps
  * them going if the other is down. Their names, with these addresses as markers, are what Inspect
  * and Undo look for: neither of a pair is part of the other. */
@@ -214,19 +220,27 @@ static unsigned long Crc32(unsigned long c, const unsigned char *buf, long len)
     return c ^ 0xFFFFFFFFUL;
 }
 
-/* Is this 2.1's UT3.exe in everything but the five names? */
+/* Is this 2.1's UT3.exe in everything but those places? */
 static int Ut3Is21(const unsigned char *buf, long len)
 {
     unsigned long c = 0;
     long at = 0;
     int i;
     if (len != UT3_21_SIZE) return 0;
-    for (i = 0; i < UT3_COPIES; i++) {
-        c = Crc32(c, buf + at, ut3Slot[i].at - at);
-        c = Crc32(c, NULL, ut3Slot[i].len);
-        at = ut3Slot[i].at + ut3Slot[i].len;
+    for (i = 0; i < UT3_PLACES; i++) {
+        c = Crc32(c, buf + at, ut3Place[i].at - at);
+        c = Crc32(c, NULL, ut3Place[i].len);
+        at = ut3Place[i].at + ut3Place[i].len;
     }
     return Crc32(c, buf + at, len - at) == UT3_21_REST;
+}
+
+/* What place i holds in a copy that's set up: OpnHeat's name, NUL-padded, or a web address's
+ * gamespy.com as Epic left it. So every 2.1 copy ends up the same, whatever was there. */
+static void Ut3Want(int i, char *want)
+{
+    memset(want, 0, 64);
+    strcpy(want, ut3Place[i].web ? UT3_WEB : UT3_TO);
 }
 
 /* Put OpnHeat's name in the five places, whichever names are there. */
@@ -234,12 +248,15 @@ static void Ut3Set(unsigned char *buf, long len)
 {
     unsigned char from[sizeof UT3_FROM], to[sizeof UT3_FROM], ours[64];
     int i;
-    memset(ours, 0, sizeof ours);
-    strcpy((char *)ours, UT3_TO);
     if (Ut3Is21(buf, len)) {
-        for (i = 0; i < UT3_COPIES; i++) memcpy(buf + ut3Slot[i].at, ours, ut3Slot[i].len);
+        for (i = 0; i < UT3_PLACES; i++) {
+            Ut3Want(i, (char *)ours);
+            memcpy(buf + ut3Place[i].at, ours, ut3Place[i].len);
+        }
         return;
     }
+    memset(ours, 0, sizeof ours);
+    strcpy((char *)ours, UT3_TO);
     Ut3Names(from, to);
     PatchReplace(buf, len, from, to, sizeof UT3_FROM);
     for (i = 0; i < UT3_COPIES; i++)
@@ -272,21 +289,21 @@ static int BytesState(const Game *g, const unsigned char *buf, long len)
     }
 }
 
-/* The names another patch put in 2.1's UT3.exe, as the window shows them, and how many bytes ours
- * change. */
+/* What another patch put in 2.1's UT3.exe, for the window: the five names, how many web addresses
+ * it changed, and how many bytes setting it up changes. */
 static void Ut3Edited(Game *g, const unsigned char *buf)
 {
-    char ours[64];
-    int i;
+    char want[64];
+    int i, n = 0;
     long k;
-    memset(ours, 0, sizeof ours);
-    strcpy(ours, UT3_TO);
-    for (i = 0; i < UT3_COPIES; i++) {
-        const unsigned char *at = buf + ut3Slot[i].at;
-        for (k = 0; k < ut3Slot[i].len; k++) if (at[k] != (unsigned char)ours[k]) g->edited++;
-        for (k = 0; k < ut3Slot[i].len && k < (long)sizeof g->was[i] - 1 && at[k]; k++)
-            g->was[i][k] = at[k] >= 32 && at[k] < 127 ? (char)at[k] : '?';
-        g->was[i][k] = 0;
+    for (i = 0; i < UT3_PLACES; i++) {
+        const unsigned char *at = buf + ut3Place[i].at;
+        Ut3Want(i, want);
+        for (k = 0; k < ut3Place[i].len; k++) if (at[k] != (unsigned char)want[k]) g->edited++;
+        if (ut3Place[i].web) { if (memcmp(at, UT3_WEB, ut3Place[i].len)) g->web++; continue; }
+        for (k = 0; k < ut3Place[i].len && k < (long)sizeof g->was[n] - 1 && at[k]; k++)
+            g->was[n][k] = at[k] >= 32 && at[k] < 127 ? (char)at[k] : '?';
+        g->was[n++][k] = 0;
     }
 }
 
@@ -855,6 +872,11 @@ void GameDescribe(const Game *g, int host, char *out, int size)
             Append(out, size, line);
             for (i = 0; i < UT3_COPIES; i++) {
                 sprintf(line, "    %s\r\n", g->was[i][0] ? g->was[i] : "(empty)");
+                Append(out, size, line);
+            }
+            if (g->web) {
+                sprintf(line, "  Those bytes include putting gamespy.com back in %d web address%s that patch changed\r\n"
+                              "  too, as in Epic's own file. The game doesn't need them.\r\n", g->web, g->web == 1 ? "" : "es");
                 Append(out, size, line);
             }
             Append(out, size, "  The rest of it is exactly 2.1's. Undo puts this same file back, with those names.\r\n");
